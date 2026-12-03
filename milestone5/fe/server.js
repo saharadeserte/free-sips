@@ -19,6 +19,7 @@ const amqp = require('amqplib');
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
+const rateLimit = require('express-rate-limit');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 7812;
@@ -57,6 +58,55 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.static(path.join(__dirname, 'public'), { index: false }));
+app.set('trust proxy', 1);
+const recentLogAlerts = new Map();
+function logRateLimitViolation(req, limiterName) {
+  const clientIp = req.ip || 'unknown';
+  const key = `${limiterName}:${clientIp}`;
+  const now = Date.now();
+  const lastLogged = recentLogAlerts.get(key) || 0;
+
+  if (now - lastLogged > 60_000) {
+    recentLogAlerts.set(key, now);
+    sendCentralizedLog(
+      'WARNING',
+      `Rate limit exceeded (${limiterName}) from IP ${clientIp} on ${req.method} ${req.originalUrl}`
+    );
+  }
+}
+
+const generalLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 100,
+  standardHeaders: true, 
+  legacyHeaders: false,
+  skip: (req) => req.path === '/raw', 
+  handler: (req, res) => {
+    logRateLimitViolation(req, 'general');
+    res.status(429).json({
+      success: false,
+      error: 'Too many requests, please try again later.'
+    });
+  }
+});
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    logRateLimitViolation(req, 'auth');
+    res.status(429).json({
+      success: false,
+      error: 'Too many requests, please try again later.'
+    });
+  }
+});
+
+app.use('/api/', generalLimiter);
+app.use('/api/login', authLimiter);
+app.use('/api/register', authLimiter);
 
 process.on('unhandledRejection', (reason) => console.error('[!] Async rejection:', reason));
 process.on('uncaughtException', (err) => console.error('[!] Exception:', err.message));

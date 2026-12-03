@@ -69,7 +69,7 @@ define database2 database2 100.92.194.98 22 "$REPO" \
 define database3   jja      100.72.228.125  22 "$REPO"\
     "bash scripts/start_database.sh"\
     "pkill-f '[w]orker\.php|[a]maqp_co[nm]s' || true"\
-    "systemctl is-active --quiet mariadb && pgrep -f '[a]mqp_co[nm]s' >/dev/null"
+    "systemctl is-active --quiet mariadb && pgrep -f '[w]orker\.php|[a]mqp_co[nm]s' >/dev/null"
 
 #Backend-Databases
 define be-db     pablob123  100.127.68.78  22    "$REPO" \

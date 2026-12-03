@@ -429,15 +429,18 @@ function matchRecipes(PDO $pdo, array $r): array
 
     $in   = implode(',', $ids);
     $rows = $pdo->query(
-        "SELECT d.drink_id, d.name, d.category, d.thumb_url,
-                SUM(di.ingredient_id IN ($in)) AS have_cnt,
-                COUNT(*)                       AS total_cnt
-         FROM drinks d
-         JOIN drink_ingredients di ON di.drink_id = d.drink_id
-         WHERE d.status = 'published'
-         GROUP BY d.drink_id
-         HAVING have_cnt > 0
-         ORDER BY (have_cnt / total_cnt) DESC, (total_cnt - have_cnt) ASC, d.name
+        "SELECT drink_id, name, category, thumb_url, have_cnt, total_cnt
+         FROM (
+             SELECT d.drink_id, d.name, d.category, d.thumb_url,
+                    SUM(di.ingredient_id IN ($in)) AS have_cnt,
+                    COUNT(*)                       AS total_cnt
+             FROM drinks d
+             JOIN drink_ingredients di ON di.drink_id = d.drink_id
+             WHERE d.status = 'published'
+             GROUP BY d.drink_id, d.name, d.category, d.thumb_url
+         ) AS matched
+         WHERE have_cnt > 0
+         ORDER BY (have_cnt / total_cnt) DESC, (total_cnt - have_cnt) ASC, name
          LIMIT $limit"
     )->fetchAll();
 
