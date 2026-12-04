@@ -7,7 +7,7 @@
 #
 # Per-run overrides: <SVC>_USER, <SVC>_HOST, <SVC>_PORT, <SVC>_REPO
 # (SVC = service name with dashes removed, uppercased). Example:
-#   BEDB_REPO=Capstone-Group-01/milestone4 ./compose.sh start be-db
+#   BEDB_REPO=Capstone-Group-01/milestone5 ./compose.sh start be-db
 # WAIT_SECS = how long start waits for a health check (default 60).
 
 set -u
@@ -18,8 +18,8 @@ case "$ACTION" in
     *) echo "Usage: $0 start|stop|status [service ...]"; exit 1 ;;
 esac
 
-ORDER=(rabbitmq rabbit2 rabbit3 database database2 database3 be-db bedb2 be-fe frontend frontend2)   # stop runs this in reverse
-REPO="Capstone-Group-01/milestone4"              # relative to each user's $HOME
+ORDER=(rabbitmq rabbit2 rabbit3 database database2 database3 be-db bedb2 be-fe be-fe2 frontend frontend2)   # stop runs this in reverse
+REPO="Capstone-Group-01/milestone5"              # relative to each user's $HOME
 WAIT_SECS="${WAIT_SECS:-60}"
 
 declare -A SVC_USER SVC_HOST SVC_PORT SVC_REPO SVC_START SVC_STOP SVC_CHECK
@@ -84,6 +84,11 @@ define bedb2      bedb2      100.106.76.85   22  "$REPO"\
 
 #Backend-Frontend
 define be-fe     befe       100.79.8.94    22  "$REPO" \
+    "bash scripts/start_be-fe.sh" \
+    "sudo -n systemctl stop cocktail-backend 2>/dev/null || true" \
+    "curl -fs --max-time 2 http://localhost:5000/ >/dev/null"
+
+define be-fe2    frontend   100.82.21.127  22    "$REPO" \
     "bash scripts/start_be-fe.sh" \
     "sudo -n systemctl stop cocktail-backend 2>/dev/null || true" \
     "curl -fs --max-time 2 http://localhost:5000/ >/dev/null"
