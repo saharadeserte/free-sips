@@ -28,9 +28,10 @@
             const grid = document.getElementById('resultsGrid');
             grid.replaceChildren();
             drinks.forEach((d) => {
-                const card = el('a', { className: 'drink-card', href: `/drink/${d.drink_id}` });
-                if (d.thumb_url) {
-                    const img = el('img', { src: d.thumb_url, alt: d.name, loading: 'lazy' });
+                const card = el('a', { className: 'drink-card', href: window.safeDrinkHref(d.drink_id) });
+                const safeThumb = window.safeHttpsUrl(d.thumb_url);
+                if (safeThumb) {
+                    const img = el('img', { src: safeThumb, alt: d.name, loading: 'lazy' });
                     img.setAttribute('referrerpolicy', 'no-referrer');
                     card.append(img);
                 }

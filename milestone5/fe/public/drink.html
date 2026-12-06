@@ -72,11 +72,11 @@
             return n;
         }
 
-        const drinkId = Number(window.location.pathname.split('/').pop());
+        const drinkId = Number.parseInt(window.location.pathname.split('/').pop(), 10);
 
         async function loadDrink() {
             const container = document.getElementById('drinkContainer');
-            if (!drinkId) {
+            if (!Number.isInteger(drinkId) || drinkId <= 0) {
                 container.replaceChildren(el('p', {}, 'Invalid drink ID.'));
                 return;
             }
@@ -92,8 +92,9 @@
                 container.replaceChildren();
 
                 const hero = el('div', { className: 'detail-hero' });
-                if (d.thumb_url) {
-                    const img = el('img', { src: d.thumb_url, alt: d.name });
+                const safeThumb = window.safeHttpsUrl(d.thumb_url);
+                if (safeThumb) {
+                    const img = el('img', { src: safeThumb, alt: String(d.name || 'Drink') });
                     img.setAttribute('referrerpolicy', 'no-referrer');
                     hero.append(img);
                 } else {
@@ -140,9 +141,10 @@
                 list.append(el('p', { className: 'tagline' }, 'Be the first to review this drink!'));
             } else {
                 d.reviews.forEach((rv) => {
+                    const stars = Math.max(0, Math.min(5, Number.parseInt(rv.rating, 10) || 0));
                     const card = el('div', { className: 'review-card' });
                     card.append(
-                        el('strong', {}, `${'★'.repeat(rv.rating)}${'☆'.repeat(5 - rv.rating)}  ${rv.username}`),
+                        el('strong', {}, `${'★'.repeat(stars)}${'☆'.repeat(5 - stars)}  ${rv.username || 'User'}`),
                         el('p', { style: 'margin:6px 0 0;' }, rv.comment || '')
                     );
                     list.append(card);
@@ -200,12 +202,14 @@
                 sec.hidden = false;
                 grid.replaceChildren();
                 items.forEach((s) => {
-                    const card = el('a', { className: 'drink-card', href: `/drink/${s.drink_id}` });
-                    if (s.thumb_url) {
-                        const img = el('img', { src: s.thumb_url, alt: s.name, loading: 'lazy' });
+                    const card = el('a', { className: 'drink-card', href: window.safeDrinkHref(s.drink_id) });
+                    const safeThumb = window.safeHttpsUrl(s.thumb_url);
+                    if (safeThumb) {
+                        const img = el('img', { src: safeThumb, alt: String(s.name || 'Drink'), loading: 'lazy' });
                         img.setAttribute('referrerpolicy', 'no-referrer');
                         card.append(img);
                     }
+
                     const body = el('div', { className: 'card-body' });
                     body.append(el('h3', {}, s.name), el('span', { className: 'meta' }, s.category || 'Drink'));
                     card.append(body);

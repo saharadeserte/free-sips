@@ -94,8 +94,13 @@
         }
 
         @keyframes fade {
-            from { opacity: 0.2; }
-            to { opacity: 1; }
+            from {
+                opacity: 0.2;
+            }
+
+            to {
+                opacity: 1;
+            }
         }
 
         .section {
@@ -283,7 +288,7 @@
             font-weight: 600;
             cursor: grab;
             user-select: none;
-            box-shadow: 0 3px 6px rgba(0,0,0,0.16);
+            box-shadow: 0 3px 6px rgba(0, 0, 0, 0.16);
         }
 
         .word:active {
@@ -317,11 +322,13 @@
             .pantry-workspace {
                 grid-template-columns: 1fr;
             }
+
             .trash-dropzone {
                 flex-direction: row;
                 gap: 10px;
                 padding: 12px;
             }
+
             .trash-dropzone .trash-emoji {
                 font-size: 2.2rem;
             }
@@ -367,7 +374,8 @@
                 <button type="submit" id="pantryAdd">Add</button>
             </form>
             <div class="pantry-workspace">
-                <div class="jar" id="jar" aria-label="Pantry jar. Click ingredients to select or drag them to the trash can."></div>
+                <div class="jar" id="jar"
+                    aria-label="Pantry jar. Click ingredients to select or drag them to the trash can."></div>
                 <div class="trash-dropzone" id="trashCan" aria-label="Drag ingredient here to delete">
                     <div class="trash-emoji" aria-hidden="true">🗑️</div>
                     <span>Drag here to remove</span>
@@ -375,14 +383,16 @@
             </div>
             <div class="surprise-row">
                 <button type="button" class="surprise-btn" id="surpriseBtn">Surprise me</button>
-                <span class="surprise-note" id="surpriseNote">Click ingredients to select them, or drag them to the 🗑️ trash can to delete.</span>
+                <span class="surprise-note" id="surpriseNote">Click ingredients to select them, or drag them to the 🗑️
+                    trash can to delete.</span>
             </div>
             <div class="surprise-result" id="surpriseResult" aria-live="polite"></div>
         </section>
 
         <section class="info-card" id="info">
             <h2>About</h2>
-            <p>FreeSpirit Sips is a non-alcoholic beverage discovery platform. Browsing and search are open to everyone. Log in to save ingredients to your personal pantry jar or share your own drink recipes.</p>
+            <p>FreeSpirit Sips is a non-alcoholic beverage discovery platform. Browsing and search are open to everyone.
+                Log in to save ingredients to your personal pantry jar or share your own drink recipes.</p>
         </section>
     </main>
 
@@ -442,12 +452,15 @@
             }
 
             drinks.forEach((d, i) => {
+                // 1a. Use safeDrinkHref for the slide link
                 const slide = el('a', {
                     className: 'slide' + (i === 0 ? ' active' : ''),
-                    href: `/drink/${d.drink_id}`
+                    href: window.safeDrinkHref(d.drink_id)
                 });
-                if (d.thumb_url) {
-                    const img = el('img', { src: d.thumb_url, alt: d.name, loading: 'lazy' });
+                // 1b. Validate thumb_url with safeHttpsUrl before creating <img>
+                const safeThumb = window.safeHttpsUrl(d.thumb_url);
+                if (safeThumb) {
+                    const img = el('img', { src: safeThumb, alt: String(d.name || 'Drink'), loading: 'lazy' });
                     img.setAttribute('referrerpolicy', 'no-referrer');
                     slide.append(img);
                 }
@@ -510,7 +523,6 @@
             });
         }
 
-        // Reposition inside the jar on drop
         const jarEl = $('jar');
         jarEl.addEventListener('dragover', (e) => {
             e.preventDefault();
@@ -533,7 +545,7 @@
             drawJar();
         }
 
-        // Surprise me using our MariaDB endpoints
+        // "Surprise me" via MariaDB endpoints
         $('surpriseBtn').addEventListener('click', async () => {
             const result = $('surpriseResult');
             result.replaceChildren(el('p', {}, 'Mixing something up...'));
@@ -550,7 +562,8 @@
                     const data = await res.json();
                     if (data.success && data.matches && data.matches.length) {
                         const pick = data.matches[Math.floor(Math.random() * data.matches.length)];
-                        window.location.href = `/drink/${pick.drink_id}`;
+                        // 2. Use safeDrinkHref for redirect
+                        window.location.href = window.safeDrinkHref(pick.drink_id);
                         return;
                     }
                 }
@@ -559,9 +572,16 @@
                 if (d.success && d.drinks && d.drinks.length) {
                     const drink = d.drinks[0];
                     result.replaceChildren();
-                    const card = el('a', { className: 'drink-card', href: `/drink/${drink.drink_id}`, style: 'max-width:260px;' });
-                    if (drink.thumb_url) {
-                        const img = el('img', { src: drink.thumb_url, alt: drink.name });
+                    // 3a. Use safeDrinkHref for the card link
+                    const card = el('a', {
+                        className: 'drink-card',
+                        href: window.safeDrinkHref(drink.drink_id),
+                        style: 'max-width:260px;'
+                    });
+                    // 3b. Validate thumb_url with safeHttpsUrl before creating <img>
+                    const safeThumb = window.safeHttpsUrl(drink.thumb_url);
+                    if (safeThumb) {
+                        const img = el('img', { src: safeThumb, alt: String(drink.name || 'Drink') });
                         img.setAttribute('referrerpolicy', 'no-referrer');
                         card.append(img);
                     }

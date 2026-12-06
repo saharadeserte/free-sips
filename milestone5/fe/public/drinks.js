@@ -51,7 +51,7 @@
 
         r.drinks.forEach((d) => {
             const li = el('li');
-            const link = el('a', { href: `/drink/${d.drink_id}` },
+            const link = el('a', { href: window.safeDrinkHref(d.drink_id) },
                 d.status === 'pending' ? `${d.name} (pending approval)` : d.name
             );
             const meta = el('span', {}, `${d.category || 'Drink'} · ${ratingText(d)}`);
@@ -152,7 +152,7 @@
         r.matches.forEach((m) => {
             const li = el('li');
             li.append(
-                el('a', { href: `/drink/${m.drink_id}` }, m.name),
+                el('a', { href: window.safeDrinkHref(m.drink_id) }, m.name),
                 el('span', {}, m.can_make ? 'You have everything!' : `You have ${m.have} of ${m.total}. Missing: ${m.missing.join(', ')}`)
             );
             ul.append(li);

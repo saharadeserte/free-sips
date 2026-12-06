@@ -18,7 +18,7 @@ TIERS=(
     "rabbitmq 1 rabbitmq rabbit2 rabbit3"
     "database 2 database database2 database3"
     "be-db    0 be-db bedb2"
-    "be-fe    0 be-fe"
+    "be-fe    0 be-fe be-fe2"
     "frontend 0 frontend frontend2"
 )
 

@@ -189,14 +189,14 @@ function updateLoginResult(PDO $pdo, array $request): array
         $sql = "UPDATE users
                 SET failed_logins = 0,
                     locked_until = NULL,
-                    last_login_at = CURRENT_TIMESTAMP
+                    last_login_at = UTC_TIMESTAMP()
                 WHERE {$where}";
     } else {
         $sql = "UPDATE users
                 SET failed_logins = failed_logins + 1,
                     locked_until = CASE
                         WHEN failed_logins + 1 >= 5
-                        THEN DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 15 MINUTE)
+                        THEN DATE_ADD(UTC_TIMESTAMP(), INTERVAL 15 MINUTE)
                         ELSE locked_until
                     END
                 WHERE {$where}";
@@ -276,7 +276,7 @@ function createSession(PDO $pdo, array $req): array {
         return ['success' => false, 'error' => 'invalid_input'];
     }
 
-    $pdo->exec("DELETE FROM user_sessions WHERE expires_at <= UTC_TIMESTAMP()");
+    $pdo->prepare("DELETE FROM user_sessions WHERE expires_at <= UTC_TIMESTAMP()")->execute();
 
     $hash = hash('sha256', $token);
     $stmt = $pdo->prepare(

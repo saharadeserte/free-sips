@@ -1,11 +1,15 @@
+using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using BCrypt.Net;
 
 public class AuthService
 {
     public record Session(int UserId, string Username);
     private const string InvalidLogin = "Invalid username or password.";
+    private const int MaxPayloadBytes = 32_768;
 
     private readonly UserStore _userStore;
     private readonly DrinkService _drinks;
@@ -18,13 +22,21 @@ public class AuthService
 
     public async Task<Session?> GetSessionAsync(string? token)
     {
-        if (string.IsNullOrEmpty(token)) return null;
+        if (string.IsNullOrEmpty(token) || token.Length > 128 || InputValidator.HasControlChars(token, allowNewlines: false))
+            return null;
+
         using var dbDoc = JsonDocument.Parse(await _userStore.ValidateSessionAsync(token));
         var db = dbDoc.RootElement;
-        if (!IsSuccess(db) || !db.TryGetProperty("user", out var u)) return null;
+        if (!IsSuccess(db) || !db.TryGetProperty("user", out var u) || u.ValueKind != JsonValueKind.Object)
+            return null;
 
-        var userId = u.GetProperty("user_id").GetInt32();
-        var username = u.GetProperty("username").GetString() ?? "";
+        if (!u.TryGetProperty("user_id", out var idEl) || !idEl.TryGetInt32(out var userId))
+            return null;
+
+        var username = u.TryGetProperty("username", out var nameEl) && nameEl.ValueKind == JsonValueKind.String
+            ? nameEl.GetString() ?? ""
+            : "";
+
         return new Session(userId, username);
     }
 
@@ -32,9 +44,17 @@ public class AuthService
     {
         try
         {
-            using var doc = JsonDocument.Parse(jsonPayload);
+            if (string.IsNullOrWhiteSpace(jsonPayload) || Encoding.UTF8.GetByteCount(jsonPayload) > MaxPayloadBytes)
+                return Error("invalid_input");
+
+            using var doc = JsonDocument.Parse(jsonPayload, new JsonDocumentOptions { MaxDepth = 16 });
             var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return Error("invalid_input");
+
             var action = GetString(root, "action");
+            if (string.IsNullOrEmpty(action) || action.Length > 40 || InputValidator.HasControlChars(action, allowNewlines: false))
+                return Error("invalid_input");
 
             if (action is "register" or "login" or "validate" or "logout" or "update_account")
             {
@@ -48,7 +68,6 @@ public class AuthService
                 };
             }
 
-            // Skip session RPC for purely public read actions (autocomplete & random slideshow)
             Session? session = DrinkService.SkipsSessionLookup(action)
                 ? null
                 : await GetSessionAsync(GetString(root, "token"));
@@ -56,6 +75,10 @@ public class AuthService
             return await _drinks.HandleAsync(action, root, session) ?? Error("Unknown action.");
         }
         catch (JsonException)
+        {
+            return Error("invalid_input");
+        }
+        catch (ArgumentException)
         {
             return Error("invalid_input");
         }
@@ -76,14 +99,20 @@ public class AuthService
         var newUsername = (GetString(root, "new_username") ?? "").Trim();
         var newPassword = GetString(root, "new_password") ?? "";
 
-        if (string.IsNullOrEmpty(currentPassword))
+        if (string.IsNullOrEmpty(currentPassword) || currentPassword.Length > 128 ||
+            InputValidator.HasControlChars(currentPassword, allowNewlines: false))
             return Error("Please enter your current password to confirm changes.");
 
         if (string.IsNullOrEmpty(newUsername) && string.IsNullOrEmpty(newPassword))
             return Error("Enter a new username or a new password.");
 
-        if (!string.IsNullOrEmpty(newPassword) && newPassword.Length < 8)
-            return Error("New password must be at least 8 characters.");
+        if (!string.IsNullOrEmpty(newUsername) &&
+            (newUsername.Length < 2 || newUsername.Length > 50 || InputValidator.HasControlChars(newUsername, allowNewlines: false)))
+            return Error("Username must be 2 to 50 valid characters.");
+
+        if (!string.IsNullOrEmpty(newPassword) &&
+            (newPassword.Length < 8 || newPassword.Length > 128 || InputValidator.HasControlChars(newPassword, allowNewlines: false)))
+            return Error("New password must be 8 to 128 valid characters.");
 
         using var dbDoc = JsonDocument.Parse(await _userStore.LookupUserAsync(session.Username));
         var db = dbDoc.RootElement;
@@ -116,15 +145,21 @@ public class AuthService
 
     private async Task<string> RegisterAsync(JsonElement root)
     {
-        var username = GetString(root, "username");
-        var password = GetString(root, "password");
-        var email = GetString(root, "email") ?? "";
+        var username = (GetString(root, "username") ?? "").Trim();
+        var password = GetString(root, "password") ?? "";
+        var email = (GetString(root, "email") ?? "").Trim();
 
-        if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
-            return Error("Username and password are required.");
+        if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password) || string.IsNullOrWhiteSpace(email))
+            return Error("Username, email, and password are required.");
 
-        if (password.Length < 8)
-            return Error("Password must be at least 8 characters.");
+        if (username.Length < 2 || username.Length > 50 || InputValidator.HasControlChars(username, allowNewlines: false))
+            return Error("Username must be 2 to 50 valid characters.");
+
+        if (!InputValidator.IsValidEmail(email))
+            return Error("Please enter a valid email address.");
+
+        if (password.Length < 8 || password.Length > 128 || InputValidator.HasControlChars(password, allowNewlines: false))
+            return Error("Password must be 8 to 128 valid characters.");
 
         var hash = BCrypt.Net.BCrypt.HashPassword(password, workFactor: 12);
 
@@ -143,11 +178,17 @@ public class AuthService
 
     private async Task<string> LoginAsync(JsonElement root)
     {
-        var username = GetString(root, "username");
+        var rawUsername = GetString(root, "username");
         var password = GetString(root, "password");
 
-        if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password))
+        if (string.IsNullOrWhiteSpace(rawUsername) || string.IsNullOrEmpty(password))
             return Error("Username and password are required.");
+
+        var username = rawUsername.Trim();
+        if (username.Length > 50 || password.Length > 128 ||
+            InputValidator.HasControlChars(username, allowNewlines: false) ||
+            InputValidator.HasControlChars(password, allowNewlines: false))
+            return Error("invalid_input");
 
         using var dbDoc = JsonDocument.Parse(await _userStore.LookupUserAsync(username));
         var db = dbDoc.RootElement;
@@ -165,8 +206,21 @@ public class AuthService
         if (dbUser.TryGetProperty("is_active", out var active) && active.ValueKind == JsonValueKind.False)
             return Error(InvalidLogin);
 
+        // Enforce DB-tracked brute-force lockout before running BCrypt
+        if (dbUser.TryGetProperty("locked_until", out var lockedEl) &&
+            lockedEl.ValueKind == JsonValueKind.String &&
+            DateTime.TryParse(
+                lockedEl.GetString(),
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out var lockedUntil) &&
+            lockedUntil > DateTime.UtcNow)
+        {
+            return Error("Account is temporarily locked due to too many failed attempts. Please try again later.");
+        }
+
         if (!dbUser.TryGetProperty("password_hash", out var hashEl) || hashEl.ValueKind != JsonValueKind.String ||
-            !dbUser.TryGetProperty("user_id", out var idEl) || idEl.ValueKind != JsonValueKind.Number)
+            !dbUser.TryGetProperty("user_id", out var idEl) || !idEl.TryGetInt32(out var userId))
         {
             Console.WriteLine("[auth] DB login reply missing fields. Got: " +
                 string.Join(", ", dbUser.EnumerateObject().Select(p => p.Name)));
@@ -174,7 +228,6 @@ public class AuthService
         }
 
         var storedHash = hashEl.GetString()!;
-        var userId = idEl.GetInt32();
         var isValid = BCrypt.Net.BCrypt.Verify(password, storedHash);
 
         _ = _userStore.SendLoginResultAsync(userId, isValid);
@@ -215,33 +268,55 @@ public class AuthService
     private async Task<string> LogoutAsync(JsonElement root)
     {
         var token = GetString(root, "token");
-        if (!string.IsNullOrEmpty(token))
+        if (!string.IsNullOrEmpty(token) && token.Length <= 128 && !InputValidator.HasControlChars(token, allowNewlines: false))
             await _userStore.DeleteSessionAsync(token);
 
         return JsonSerializer.Serialize(new { success = true });
     }
 
-    private static string? GetString(JsonElement root, string name)
+    private static string? GetString(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+
+    private static bool IsSuccess(JsonElement json) =>
+        json.TryGetProperty("success", out var s) && s.ValueKind == JsonValueKind.True;
+
+    private static string ErrorText(JsonElement json, string fallback) =>
+        json.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString()! : fallback;
+
+    private static string Error(string message) =>
+        JsonSerializer.Serialize(new { success = false, error = message });
+}
+
+internal static class InputValidator
+{
+    private static readonly Regex EmailRegex = new(@"^[^\s@]{1,64}@[^\s@]{1,189}\.[^\s@]{2,}$", RegexOptions.Compiled);
+
+    public static bool HasControlChars(string value, bool allowNewlines)
     {
-        return root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String
-            ? el.GetString()
-            : null;
+        foreach (var ch in value)
+        {
+            if (ch == '\0' || ch == '\u007F') return true;
+            if (ch < 0x20)
+            {
+                if (allowNewlines && (ch == '\n' || ch == '\r' || ch == '\t')) continue;
+                return true;
+            }
+        }
+        return false;
     }
 
-    private static bool IsSuccess(JsonElement json)
-    {
-        return json.TryGetProperty("success", out var s) && s.ValueKind == JsonValueKind.True;
-    }
+    public static bool IsValidEmail(string email) =>
+        email.Length <= 254 && !HasControlChars(email, allowNewlines: false) && EmailRegex.IsMatch(email);
 
-    private static string ErrorText(JsonElement json, string fallback)
+    public static bool TryValidateHttpsUrl(string? raw, out string cleaned)
     {
-        return json.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String
-            ? e.GetString()!
-            : fallback;
-    }
-
-    private static string Error(string message)
-    {
-        return JsonSerializer.Serialize(new { success = false, error = message });
+        cleaned = "";
+        if (string.IsNullOrWhiteSpace(raw)) return true;
+        var trimmed = raw.Trim();
+        if (trimmed.Length > 255 || HasControlChars(trimmed, allowNewlines: false)) return false;
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)) return false;
+        if (uri.Scheme != Uri.UriSchemeHttps) return false;
+        cleaned = uri.AbsoluteUri;
+        return cleaned.Length <= 255;
     }
 }

@@ -4,6 +4,31 @@
     if (savedTheme !== 'default') {
         document.documentElement.setAttribute('data-theme', savedTheme);
     }
+    window.escapeHtml = function escapeHtml(str) {
+        return String(str ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    };
+
+    window.safeHttpsUrl = function safeHttpsUrl(raw) {
+        if (typeof raw !== 'string') return null;
+        const trimmed = raw.trim();
+        if (!trimmed || trimmed.length > 255) return null;
+        try {
+            const u = new URL(trimmed);
+            return u.protocol === 'https:' ? u.href : null;
+        } catch {
+            return null;
+        }
+    };
+
+    window.safeDrinkHref = function safeDrinkHref(id) {
+        const n = Number.parseInt(id, 10);
+        return Number.isInteger(n) && n > 0 ? `/drink/${n}` : '/index';
+    };
 
     window.applyTheme = (theme) => {
         if (!theme || theme === 'default') {
@@ -23,7 +48,6 @@
         return node;
     }
 
-    // Reusable debounced autocomplete with AbortController + prefix cache (Spec 3 & 7)
     window.attachAutocomplete = function attachAutocomplete(inputEl, endpoint, onSelect) {
         const wrap = inputEl.parentElement;
         if (getComputedStyle(wrap).position === 'static') {

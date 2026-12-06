@@ -49,11 +49,12 @@
         const preview = document.getElementById('thumbPreview');
 
         thumbInput.addEventListener('input', () => {
-            const url = thumbInput.value.trim();
-            if (url.startsWith('https://')) {
-                preview.src = url;
+            const safeUrl = window.safeHttpsUrl(thumbInput.value);
+            if (safeUrl) {
+                preview.src = safeUrl;
                 preview.hidden = false;
             } else {
+                preview.removeAttribute('src');
                 preview.hidden = true;
             }
         });
@@ -69,8 +70,9 @@
             msg.hidden = true;
 
             const thumb = thumbInput.value.trim();
-            if (thumb && !thumb.startsWith('https://')) {
-                msg.textContent = 'Image URL must begin with https://';
+            const safeThumb = thumb ? window.safeHttpsUrl(thumb) : '';
+            if (thumb && !safeThumb) {
+                msg.textContent = 'Image URL must be a valid https:// address.';
                 msg.className = 'form-message err';
                 msg.hidden = false;
                 return;
@@ -98,7 +100,7 @@
                         name: document.getElementById('rName').value.trim(),
                         category: document.getElementById('rCat').value.trim(),
                         glass: document.getElementById('rGlass').value.trim(),
-                        thumb_url: thumb,
+                        thumb_url: safeThumb,
                         instructions: document.getElementById('rSteps').value.trim(),
                         ingredients
                     })
@@ -108,7 +110,7 @@
                     msg.textContent = 'Recipe submitted! Redirecting to your drink page...';
                     msg.className = 'form-message ok';
                     msg.hidden = false;
-                    setTimeout(() => { window.location.href = `/drink/${data.drink_id}`; }, 1200);
+                    setTimeout(() => { window.location.href = window.safeDrinkHref(data.drink_id); }, 1200);
                 } else {
                     msg.textContent = data.error || 'Could not submit recipe.';
                     msg.className = 'form-message err';

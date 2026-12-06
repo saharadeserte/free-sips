@@ -62,7 +62,7 @@
 
     <script src="/site.js"></script>
     <script>
-        const TAGS = ['All', 'Iced', 'Hot', 'Smoothie', 'Dessert', 'Healthy', 'Matcha'];
+        let TAGS = [];
         let activeTag = new URLSearchParams(window.location.search).get('tag') || '';
         let currentDrinks = [];
 
@@ -73,18 +73,33 @@
             return n;
         }
 
-        const tagBar = document.getElementById('tagBar');
-        TAGS.forEach((t) => {
-            const val = t === 'All' ? '' : t;
-            const btn = el('button', { className: 'pill', type: 'button' }, t);
-            btn.setAttribute('aria-pressed', String(val.toLowerCase() === activeTag.toLowerCase()));
-            btn.addEventListener('click', () => {
-                activeTag = val;
-                tagBar.querySelectorAll('.pill').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
-                fetchCatalog();
+        async function loadTags() {
+            try {
+                const res = await fetch('/api/tags');
+                const data = await res.json();
+                TAGS = ['All', ...(data.tags || [])];
+            } catch (err) {
+                console.error('Failed to load tags:', err);
+                TAGS = ['All'];
+            }
+            renderTagBar();
+        }
+
+        function renderTagBar() {
+            const tagBar = document.getElementById('tagBar');
+            tagBar.replaceChildren();
+            TAGS.forEach((t) => {
+                const val = t === 'All' ? '' : t;
+                const btn = el('button', { className: 'pill', type: 'button' }, t);
+                btn.setAttribute('aria-pressed', String(val.toLowerCase() === activeTag.toLowerCase()));
+                btn.addEventListener('click', () => {
+                    activeTag = val;
+                    tagBar.querySelectorAll('.pill').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+                    fetchCatalog();
+                });
+                tagBar.append(btn);
             });
-            tagBar.append(btn);
-        });
+        }
 
         async function loadCategories() {
             try {
@@ -94,7 +109,9 @@
                 (data.categories || []).forEach((c) => {
                     sel.append(el('option', { value: c.name }, `${c.name} (${c.count})`));
                 });
-            } catch { }
+            } catch (err) {
+                console.error('Failed to load categories:', err);
+            }
         }
 
         async function fetchCatalog() {
@@ -112,12 +129,15 @@
                 const res = await fetch(`/api/drinks?${params.toString()}`);
                 const data = await res.json();
                 if (!data.success) {
+                    currentDrinks = [];
                     status.textContent = 'Could not load drinks right now.';
                     return;
                 }
                 currentDrinks = data.drinks || [];
                 renderCatalog();
-            } catch {
+            } catch (err) {
+                console.error('Error fetching catalog:', err);
+                currentDrinks = [];
                 status.textContent = 'Could not reach server.';
             }
         }
@@ -132,21 +152,25 @@
             if (sort === 'rating') {
                 list.sort((a, b) => (b.avg_rating || 0) - (a.avg_rating || 0));
             } else {
-                list.sort((a, b) => a.name.localeCompare(b.name));
+                list.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
             }
 
             status.textContent = `${list.length} drink${list.length === 1 ? '' : 's'} found`;
             list.forEach((d) => {
-                const card = el('a', { className: 'drink-card', href: `/drink/${d.drink_id}` });
-                if (d.thumb_url) {
-                    const img = el('img', { src: d.thumb_url, alt: d.name, loading: 'lazy' });
-                    img.setAttribute('referrerpolicy', 'no-referrer');
+                const card = el('a', {
+                    className: 'drink-card',
+                    href: `/drink.html?id=${encodeURIComponent(d.id)}`
+                });
+                const safeThumb = window.safeHttpsUrl ? window.safeHttpsUrl(d.thumb_url) : d.thumb_url;
+                if (safeThumb) {
+                    const img = el('img', { src: safeThumb, alt: d.name || 'Drink', loading: 'lazy' });
+                    img.referrerPolicy = 'no-referrer';
                     card.append(img);
                 }
                 const body = el('div', { className: 'card-body' });
                 body.append(
                     el('h3', {}, d.status === 'pending' ? `${d.name} (Pending)` : d.name),
-                    el('span', { className: 'meta' }, `${d.category || 'Drink'} · ${d.review_count ? `★ ${d.avg_rating}` : 'No reviews'}`)
+                    el('span', { className: 'meta' }, `${d.category || 'Drink'} · ${d.review_count ? `★ ${Number(d.avg_rating || 0).toFixed(1)}` : 'No reviews'}`)
                 );
                 card.append(body);
                 grid.append(card);
@@ -157,7 +181,7 @@
         document.getElementById('sortSelect').addEventListener('change', renderCatalog);
 
         loadCategories();
-        fetchCatalog();
+        loadTags().then(fetchCatalog);
     </script>
 </body>
 </html>

@@ -8,18 +8,18 @@ function requiredEnv(name) {
   return val.trim();
 }
 
-const RMQ_HOSTS = requiredEnv('RMQ_HOSTS').split(',').map(h => h.trim()).filter(Boolean);
+const RMQ_HOSTS = requiredEnv('RMQ_HOSTS').split(',').map((h) => h.trim()).filter(Boolean);
 const RMQ_PORT = process.env.RMQ_PORT || '5672';
 const RMQ_USER = requiredEnv('RMQ_USER');
 const RMQ_PASSWORD = requiredEnv('RMQ_PASSWORD');
 const RMQ_VHOST = process.env.RMQ_VHOST || 'messenger';
 
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const amqp = require('amqplib');
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
-const rateLimit = require('express-rate-limit');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 7812;
@@ -28,21 +28,10 @@ function getRmqUrls() {
   if (process.env.RMQ_URLS) {
     return process.env.RMQ_URLS.split(',').map((u) => u.trim()).filter(Boolean);
   }
-  if (process.env.RMQ_HOSTS) {
-    const user = encodeURIComponent(process.env.RMQ_USER || 'bigboss');
-    const pass = encodeURIComponent(process.env.RMQ_PASSWORD || 'secure');
-    const port = process.env.RMQ_PORT || '5672';
-    const vhost = encodeURIComponent(process.env.RMQ_VHOST || 'messenger');
-    return process.env.RMQ_HOSTS.split(',')
-      .map((h) => h.trim())
-      .filter(Boolean)
-      .map((host) => `amqp://${user}:${pass}@${host}:${port}/${vhost}`);
-  }
-  if (process.env.RMQ_URL) {
-    return [process.env.RMQ_URL];
-  }
-  console.error('[!] RMQ_URLS, RMQ_HOSTS, or RMQ_URL is not set. Add it to fe/.env');
-  process.exit(1);
+  const user = encodeURIComponent(RMQ_USER);
+  const pass = encodeURIComponent(RMQ_PASSWORD);
+  const vhost = encodeURIComponent(RMQ_VHOST);
+  return RMQ_HOSTS.map((host) => `amqp://${user}:${pass}@${host}:${RMQ_PORT}/${vhost}`);
 }
 
 const RMQ_URLS = getRmqUrls();
@@ -52,20 +41,30 @@ const QUORUM_QUEUE_OPTS = { durable: true, arguments: { 'x-queue-type': 'quorum'
 const RPC_TIMEOUT_MS = 8000;
 const COOKIE_NAME = 'fs_session';
 
-app.use(express.json());
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+// Security headers on all responses 
+// inline scripts/styles allowed for current static HTML pages
 app.use((req, res, next) => {
   res.setHeader('X-Served-By', os.hostname());
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+  );
   next();
 });
-app.use(express.static(path.join(__dirname, 'public'), { index: false }));
-app.set('trust proxy', 1);
+
+// floods & bad payloads are counted and blocked early
 const recentLogAlerts = new Map();
 function logRateLimitViolation(req, limiterName) {
   const clientIp = req.ip || 'unknown';
   const key = `${limiterName}:${clientIp}`;
   const now = Date.now();
   const lastLogged = recentLogAlerts.get(key) || 0;
-
   if (now - lastLogged > 60_000) {
     recentLogAlerts.set(key, now);
     sendCentralizedLog(
@@ -78,9 +77,9 @@ function logRateLimitViolation(req, limiterName) {
 const generalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 100,
-  standardHeaders: true, 
+  standardHeaders: true,
   legacyHeaders: false,
-  skip: (req) => req.path === '/raw', 
+  skip: (req) => req.path === '/raw',
   handler: (req, res) => {
     logRateLimitViolation(req, 'general');
     res.status(429).json({
@@ -108,9 +107,100 @@ app.use('/api/', generalLimiter);
 app.use('/api/login', authLimiter);
 app.use('/api/register', authLimiter);
 
+// after rate limiter, body parse
+app.use(express.json({ limit: '16kb', strict: true }));
+app.use((err, req, res, next) => {
+  if (err && (err.type === 'entity.too.large' || err instanceof SyntaxError)) {
+    return res.status(400).json({
+      success: false,
+      error: err.type === 'entity.too.large'
+        ? 'Request payload is too large.'
+        : 'Malformed JSON payload.'
+    });
+  }
+  next(err);
+});
+
+app.use(express.static(path.join(__dirname, 'public'), { index: false }));
+
 process.on('unhandledRejection', (reason) => console.error('[!] Async rejection:', reason));
 process.on('uncaughtException', (err) => console.error('[!] Exception:', err.message));
 
+// ---------- Input Validation Helpers ----------
+const CONTROL_TEST_RE = /[\x00-\x1F\x7F]/;
+const MULTILINE_CONTROL_TEST_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/;
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,189}\.[^\s@]{2,}$/;
+const INT_RE = /^-?\d+$/;
+
+function hasControlChars(value, allowNewlines = false) {
+  return (allowNewlines ? MULTILINE_CONTROL_TEST_RE : CONTROL_TEST_RE).test(value);
+}
+
+function validateString(raw, max, { required = false, min = 0, allowNewlines = false, trim = true, field = 'input' } = {}) {
+  if (raw === undefined || raw === null || raw === '') {
+    if (required) return { ok: false, error: `${field} is required.` };
+    return { ok: true, value: '' };
+  }
+  if (typeof raw !== 'string') {
+    return { ok: false, error: `Invalid ${field}.` };
+  }
+  if (hasControlChars(raw, allowNewlines)) {
+    return { ok: false, error: `${field} contains invalid control characters.` };
+  }
+  const value = trim ? raw.trim() : raw;
+  if (required && value.length === 0) {
+    return { ok: false, error: `${field} is required.` };
+  }
+  if (value.length > 0 && value.length < min) {
+    return { ok: false, error: `${field} must be at least ${min} characters.` };
+  }
+  if (value.length > max) {
+    return { ok: false, error: `${field} must be at most ${max} characters.` };
+  }
+  return { ok: true, value };
+}
+
+function parseStrictInt(raw, min, max, defaultVal = null, field = 'number') {
+  if (raw === undefined || raw === null || raw === '') {
+    if (defaultVal !== null) return { ok: true, value: defaultVal };
+    return { ok: false, error: `Invalid ${field}.` };
+  }
+  const text = typeof raw === 'number' ? String(raw) : (typeof raw === 'string' ? raw.trim() : '');
+  if (!INT_RE.test(text)) {
+    return { ok: false, error: `${field} must be an integer.` };
+  }
+  const n = Number.parseInt(text, 10);
+  if (!Number.isSafeInteger(n) || n < min || n > max) {
+    return { ok: false, error: `${field} must be between ${min} and ${max}.` };
+  }
+  return { ok: true, value: n };
+}
+
+function validateHttpsUrl(raw) {
+  if (raw === undefined || raw === null || raw === '') return { ok: true, value: '' };
+  if (typeof raw !== 'string') return { ok: false, error: 'Image URL must be a string.' };
+  if (hasControlChars(raw, false)) return { ok: false, error: 'Image URL contains invalid characters.' };
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: '' };
+  if (trimmed.length > 255) return { ok: false, error: 'Image URL must be at most 255 characters.' };
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') {
+      return { ok: false, error: 'Image URL must start with https://.' };
+    }
+    return parsed.href.length <= 255
+      ? { ok: true, value: parsed.href }
+      : { ok: false, error: 'Image URL must be at most 255 characters.' };
+  } catch {
+    return { ok: false, error: 'Invalid image URL format.' };
+  }
+}
+
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+// ---------- RabbitMQ Helpers ----------
 let connPromise = null;
 function getConnection() {
   if (!connPromise) {
@@ -183,17 +273,28 @@ async function sendCentralizedLog(level, message) {
 }
 
 function parseCookies(header = '') {
-  return Object.fromEntries(
-    header.split(';').map((c) => c.trim()).filter(Boolean).map((c) => {
-      const i = c.indexOf('=');
-      return [decodeURIComponent(c.slice(0, i)), decodeURIComponent(c.slice(i + 1))];
-    })
-  );
+  const out = Object.create(null);
+  if (typeof header !== 'string' || !header) return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const rawKey = part.slice(0, idx).trim();
+    const rawVal = part.slice(idx + 1).trim();
+    try {
+      const key = decodeURIComponent(rawKey);
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+      out[key] = decodeURIComponent(rawVal);
+    } catch {
+    }
+  }
+  return out;
 }
 
+const sessionToken = (req) => parseCookies(req.headers.cookie)[COOKIE_NAME];
+
 async function checkSession(req) {
-  const token = parseCookies(req.headers.cookie)[COOKIE_NAME];
-  if (!token) return { state: 'anonymous' };
+  const token = sessionToken(req);
+  if (!token || token.length > 128 || hasControlChars(token, false)) return { state: 'anonymous' };
   try {
     const r = await rpc({ action: 'validate', token });
     if (r.success && r.user) return { state: 'ok', user: r.user };
@@ -209,42 +310,21 @@ async function checkSession(req) {
 }
 
 function setSessionCookie(res, token) {
-  res.setHeader('Set-Cookie',
-    `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/`);
+  res.setHeader(
+    'Set-Cookie',
+    `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/`
+  );
 }
 
-// ---------- Page routes ----------
-app.get('/', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'landing.html'));
-});
-
-app.get('/landing', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'landing.html'));
-});
-
-app.get('/index', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
-});
-
-app.get('/menu', (req, res) => {
-  res.redirect(301, '/index');
-});
-
-app.get('/menu.html', (req, res) => {
-  res.redirect(301, '/index');
-});
-
-app.get('/search', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'search.html'));
-});
-
-app.get('/drink/:id', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'drink.html'));
-});
-
-app.get('/share', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'share.html'));
-});
+// ---------- Page Routes ----------
+app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'landing.html')));
+app.get('/landing', (req, res) => res.sendFile(path.join(__dirname, 'public', 'landing.html')));
+app.get('/index', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+app.get('/menu', (req, res) => res.redirect(301, '/index'));
+app.get('/menu.html', (req, res) => res.redirect(301, '/index'));
+app.get('/search', (req, res) => res.sendFile(path.join(__dirname, 'public', 'search.html')));
+app.get('/drink/:id', (req, res) => res.sendFile(path.join(__dirname, 'public', 'drink.html')));
+app.get('/share', (req, res) => res.sendFile(path.join(__dirname, 'public', 'share.html')));
 
 app.get('/settings', async (req, res) => {
   const s = await checkSession(req);
@@ -264,7 +344,7 @@ app.get('/register', async (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'register.html'));
 });
 
-// ---------- Auth & Account API ----------
+// ---------- Auth + Account API ----------
 app.get('/api/me', async (req, res) => {
   const s = await checkSession(req);
   if (s.state === 'ok') return res.json({ success: true, user: s.user });
@@ -275,12 +355,22 @@ app.get('/api/me', async (req, res) => {
 });
 
 app.post('/api/register', async (req, res) => {
-  const { username, password, email } = req.body || {};
-  if (!username || !password) {
-    return res.status(400).json({ success: false, error: 'Username and password are required.' });
+  if (!isPlainObject(req.body)) {
+    return res.status(400).json({ success: false, error: 'Invalid request body.' });
   }
+  const u = validateString(req.body.username, 50, { required: true, min: 2, field: 'Username' });
+  if (!u.ok) return res.status(400).json({ success: false, error: u.error });
+
+  const e = validateString(req.body.email, 254, { required: true, field: 'Email' });
+  if (!e.ok || !EMAIL_RE.test(e.value)) {
+    return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
+  }
+
+  const p = validateString(req.body.password, 128, { required: true, min: 8, trim: false, field: 'Password' });
+  if (!p.ok) return res.status(400).json({ success: false, error: p.error });
+
   try {
-    const r = await rpc({ action: 'register', username, password, email: email || '' });
+    const r = await rpc({ action: 'register', username: u.value, email: e.value, password: p.value });
     if (!r.success) return res.status(409).json({ success: false, error: r.error || 'Registration failed.' });
     res.json({ success: true, user: r.user });
   } catch (err) {
@@ -290,12 +380,17 @@ app.post('/api/register', async (req, res) => {
 });
 
 app.post('/api/login', async (req, res) => {
-  const { username, password } = req.body || {};
-  if (!username || !password) {
-    return res.status(400).json({ success: false, error: 'Username and password are required.' });
+  if (!isPlainObject(req.body)) {
+    return res.status(400).json({ success: false, error: 'Invalid request body.' });
   }
+  const u = validateString(req.body.username, 50, { required: true, field: 'Username' });
+  if (!u.ok) return res.status(400).json({ success: false, error: u.error });
+
+  const p = validateString(req.body.password, 128, { required: true, trim: false, field: 'Password' });
+  if (!p.ok) return res.status(400).json({ success: false, error: p.error });
+
   try {
-    const r = await rpc({ action: 'login', username, password });
+    const r = await rpc({ action: 'login', username: u.value, password: p.value });
     if (!r.success || !r.token) {
       return res.status(401).json({ success: false, error: r.error || 'Invalid username or password.' });
     }
@@ -308,8 +403,8 @@ app.post('/api/login', async (req, res) => {
 });
 
 app.post('/api/logout', async (req, res) => {
-  const token = parseCookies(req.headers.cookie)[COOKIE_NAME];
-  if (token) {
+  const token = sessionToken(req);
+  if (token && token.length <= 128 && !hasControlChars(token, false)) {
     try { await rpc({ action: 'logout', token }); } catch { }
   }
   res.setHeader('Set-Cookie', `${COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
@@ -317,19 +412,25 @@ app.post('/api/logout', async (req, res) => {
 });
 
 app.post('/api/log', async (req, res) => {
-  const { level, message } = req.body || {};
-  res.json(await sendCentralizedLog(level || 'INFO', message || 'Hello World!!!'));
+  const ALLOWED_LEVELS = new Set(['INFO', 'WARNING', 'ERROR']);
+  const lvl = validateString(req.body?.level, 16, { field: 'Level' });
+  const msg = validateString(req.body?.message, 500, { field: 'Message' });
+  if (!lvl.ok || !msg.ok) {
+    return res.status(400).json({ success: false, error: lvl.ok ? msg.error : lvl.error });
+  }
+  const level = ALLOWED_LEVELS.has(lvl.value.toUpperCase()) ? lvl.value.toUpperCase() : 'INFO';
+  res.json(await sendCentralizedLog(level, msg.value || 'Hello World!!!'));
 });
 
-// ---------- Drinks / pantry / reviews / account settings ----------
-const sessionToken = (req) => parseCookies(req.headers.cookie)[COOKIE_NAME];
-const toInt = (v, d) => { const n = Number.parseInt(v, 10); return Number.isFinite(n) ? n : d; };
-const str = (v, max) => String(v ?? '').slice(0, max);
-
+// ---------- Drinks / Pantry / Reviews / Account Settings ----------
 function proxy(method, routePath, action, build = () => ({})) {
   app[method](routePath, async (req, res) => {
+    const built = build(req);
+    if (built && built.__error) {
+      return res.status(400).json({ success: false, error: built.__error });
+    }
     try {
-      const r = await rpc({ action, token: sessionToken(req), ...build(req) });
+      const r = await rpc({ action, token: sessionToken(req), ...built });
       const status = r.success ? 200
         : r.error === 'not_logged_in' ? 401
         : (r.error === 'database_timeout' || r.error === 'authentication_unavailable') ? 503
@@ -342,57 +443,166 @@ function proxy(method, routePath, action, build = () => ({})) {
   });
 }
 
-proxy('post', '/api/account/settings', 'update_account', (req) => ({
-  current_password: str(req.body?.current_password, 120),
-  new_username: str(req.body?.new_username, 50),
-  new_password: str(req.body?.new_password, 120)
-}));
+proxy('post', '/api/account/settings', 'update_account', (req) => {
+  if (!isPlainObject(req.body)) return { __error: 'Invalid request body.' };
+  const cur = validateString(req.body.current_password, 128, { required: true, trim: false, field: 'Current password' });
+  if (!cur.ok) return { __error: cur.error };
+  const nu = validateString(req.body.new_username, 50, { min: 2, field: 'New username' });
+  if (!nu.ok) return { __error: nu.error };
+  const np = validateString(req.body.new_password, 128, { min: 8, trim: false, field: 'New password' });
+  if (!np.ok) return { __error: np.error };
+  return { current_password: cur.value, new_username: nu.value, new_password: np.value };
+});
 
-proxy('get', '/api/random-drinks', 'drinks_random', (req) => ({
-  limit: toInt(req.query.limit, 6), with_image: req.query.with_image === '1'
-}));
-proxy('get', '/api/suggest/drinks', 'suggest_drinks', (req) => ({ q: str(req.query.q, 60) }));
-proxy('get', '/api/suggest/ingredients', 'suggest_ingredients', (req) => ({ q: str(req.query.q, 100) }));
+proxy('get', '/api/random-drinks', 'drinks_random', (req) => {
+  const limit = parseStrictInt(req.query.limit, 1, 24, 6, 'limit');
+  if (!limit.ok) return { __error: limit.error };
+  return { limit: limit.value, with_image: req.query.with_image === '1' };
+});
+
+proxy('get', '/api/suggest/drinks', 'suggest_drinks', (req) => {
+  const q = validateString(req.query.q, 60, { field: 'Search query' });
+  if (!q.ok) return { __error: q.error };
+  return { q: q.value };
+});
+
+proxy('get', '/api/suggest/ingredients', 'suggest_ingredients', (req) => {
+  const q = validateString(req.query.q, 100, { field: 'Ingredient query' });
+  if (!q.ok) return { __error: q.error };
+  return { q: q.value };
+});
 
 proxy('get', '/api/categories', 'categories');
-proxy('get', '/api/drinks', 'drinks_list', (req) => ({
-  q: str(req.query.q, 60),
-  category: str(req.query.category, 60),
-  tag: str(req.query.tag, 30),
-  limit: toInt(req.query.limit, 24),
-  offset: toInt(req.query.offset, 0)
-}));
-proxy('get', '/api/drinks/:id', 'drink_get', (req) => ({ drink_id: toInt(req.params.id, 0) }));
+
+proxy('get', '/api/drinks', 'drinks_list', (req) => {
+  const q = validateString(req.query.q, 60, { field: 'Search query' });
+  const category = validateString(req.query.category, 60, { field: 'Category' });
+  const tag = validateString(req.query.tag, 30, { field: 'Tag' });
+  const limit = parseStrictInt(req.query.limit, 1, 100, 24, 'limit');
+  const offset = parseStrictInt(req.query.offset, 0, 10000, 0, 'offset');
+  for (const r of [q, category, tag, limit, offset]) {
+    if (!r.ok) return { __error: r.error };
+  }
+  return { q: q.value, category: category.value, tag: tag.value, limit: limit.value, offset: offset.value };
+});
+
+proxy('get', '/api/drinks/:id', 'drink_get', (req) => {
+  const id = parseStrictInt(req.params.id, 1, 10_000_000, null, 'drink_id');
+  if (!id.ok) return { __error: id.error };
+  return { drink_id: id.value };
+});
 
 proxy('get', '/api/pantry', 'pantry_list');
-proxy('post', '/api/pantry', 'pantry_add', (req) => ({
-  ingredient: str(req.body?.ingredient, 100), quantity: str(req.body?.quantity, 40)
-}));
-proxy('patch', '/api/pantry', 'pantry_update', (req) => ({
-  ingredient: str(req.body?.ingredient, 100), quantity: str(req.body?.quantity, 40)
-}));
-proxy('delete', '/api/pantry/:ingredient', 'pantry_remove', (req) => ({ ingredient: str(req.params.ingredient, 100) }));
 
-proxy('post', '/api/match', 'recipes_match', (req) => ({
-  ingredients: Array.isArray(req.body?.ingredients) ? req.body.ingredients.slice(0, 50).map((i) => str(i, 100)) : undefined,
-  limit: toInt(req.body?.limit, 12)
-}));
+proxy('post', '/api/pantry', 'pantry_add', (req) => {
+  if (!isPlainObject(req.body)) return { __error: 'Invalid request body.' };
+  const ing = validateString(req.body.ingredient, 100, { required: true, min: 2, field: 'Ingredient' });
+  const qty = validateString(req.body.quantity, 40, { field: 'Quantity' });
+  if (!ing.ok) return { __error: ing.error };
+  if (!qty.ok) return { __error: qty.error };
+  return { ingredient: ing.value, quantity: qty.value };
+});
 
-proxy('post', '/api/recipes', 'recipe_submit', (req) => ({
-  name: str(req.body?.name, 100),
-  category: str(req.body?.category, 60),
-  glass: str(req.body?.glass, 60),
-  instructions: str(req.body?.instructions, 2000),
-  thumb_url: str(req.body?.thumb_url, 255),
-  ingredients: Array.isArray(req.body?.ingredients)
-    ? req.body.ingredients.slice(0, 15).map((i) => ({ name: str(i?.name, 100), measure: str(i?.measure, 60) }))
-    : []
-}));
+proxy('patch', '/api/pantry', 'pantry_update', (req) => {
+  if (!isPlainObject(req.body)) return { __error: 'Invalid request body.' };
+  const ing = validateString(req.body.ingredient, 100, { required: true, min: 2, field: 'Ingredient' });
+  const qty = validateString(req.body.quantity, 40, { field: 'Quantity' });
+  if (!ing.ok) return { __error: ing.error };
+  if (!qty.ok) return { __error: qty.error };
+  return { ingredient: ing.value, quantity: qty.value };
+});
 
-proxy('post', '/api/drinks/:id/reviews', 'review_submit', (req) => ({
-  drink_id: toInt(req.params.id, 0), rating: toInt(req.body?.rating, 0), comment: str(req.body?.comment, 1000)
-}));
-proxy('delete', '/api/drinks/:id/reviews', 'review_delete', (req) => ({ drink_id: toInt(req.params.id, 0) }));
+proxy('delete', '/api/pantry/:ingredient', 'pantry_remove', (req) => {
+  const ing = validateString(req.params.ingredient, 100, { required: true, field: 'Ingredient' });
+  if (!ing.ok) return { __error: ing.error };
+  return { ingredient: ing.value };
+});
+
+proxy('post', '/api/match', 'recipes_match', (req) => {
+  if (req.body !== undefined && !isPlainObject(req.body)) return { __error: 'Invalid request body.' };
+  const limit = parseStrictInt(req.body?.limit, 1, 50, 12, 'limit');
+  if (!limit.ok) return { __error: limit.error };
+
+  let ingredients;
+  if (req.body?.ingredients !== undefined) {
+    if (!Array.isArray(req.body.ingredients) || req.body.ingredients.length > 50) {
+      return { __error: 'Ingredients must be a list of at most 50 items.' };
+    }
+    ingredients = [];
+    for (const item of req.body.ingredients) {
+      const check = validateString(item, 100, { required: true, field: 'Ingredient' });
+      if (!check.ok) return { __error: check.error };
+      ingredients.push(check.value);
+    }
+  }
+  return { ingredients, limit: limit.value };
+});
+
+app.post('/api/recipes', async (req, res) => {
+  if (!isPlainObject(req.body)) {
+    return res.status(400).json({ success: false, error: 'Invalid request body.' });
+  }
+  const name = validateString(req.body.name, 100, { required: true, field: 'Recipe name' });
+  const category = validateString(req.body.category, 60, { field: 'Category' });
+  const glass = validateString(req.body.glass, 60, { field: 'Glassware' });
+  const instructions = validateString(req.body.instructions, 2000, { required: true, allowNewlines: true, field: 'Instructions' });
+  const thumb = validateHttpsUrl(req.body.thumb_url);
+
+  for (const r of [name, category, glass, instructions, thumb]) {
+    if (!r.ok) return res.status(400).json({ success: false, error: r.error });
+  }
+
+  if (!Array.isArray(req.body.ingredients) || req.body.ingredients.length < 1 || req.body.ingredients.length > 15) {
+    return res.status(400).json({ success: false, error: 'Add 1 to 15 ingredients.' });
+  }
+  const ingredients = [];
+  for (const item of req.body.ingredients) {
+    if (!isPlainObject(item)) return res.status(400).json({ success: false, error: 'Invalid ingredient entry.' });
+    const ingName = validateString(item.name, 100, { required: true, field: 'Ingredient name' });
+    const ingMeasure = validateString(item.measure, 60, { field: 'Ingredient measure' });
+    if (!ingName.ok) return res.status(400).json({ success: false, error: ingName.error });
+    if (!ingMeasure.ok) return res.status(400).json({ success: false, error: ingMeasure.error });
+    ingredients.push({ name: ingName.value, measure: ingMeasure.value });
+  }
+
+  try {
+    const r = await rpc({
+      action: 'recipe_submit',
+      token: sessionToken(req),
+      name: name.value,
+      category: category.value,
+      glass: glass.value,
+      instructions: instructions.value,
+      thumb_url: thumb.value,
+      ingredients
+    });
+    const status = r.success ? 200
+      : r.error === 'not_logged_in' ? 401
+      : (r.error === 'database_timeout' || r.error === 'authentication_unavailable') ? 503
+      : 400;
+    res.status(status).json(r);
+  } catch (err) {
+    console.error('[!] recipe_submit failed:', err.message);
+    res.status(503).json({ success: false, error: 'Service is not responding. Please try again.' });
+  }
+});
+
+proxy('post', '/api/drinks/:id/reviews', 'review_submit', (req) => {
+  if (!isPlainObject(req.body)) return { __error: 'Invalid request body.' };
+  const id = parseStrictInt(req.params.id, 1, 10_000_000, null, 'drink_id');
+  const rating = parseStrictInt(req.body.rating, 1, 5, null, 'Rating');
+  const comment = validateString(req.body.comment, 1000, { allowNewlines: true, field: 'Comment' });
+  for (const r of [id, rating, comment]) {
+    if (!r.ok) return { __error: r.error };
+  }
+  return { drink_id: id.value, rating: rating.value, comment: comment.value };
+});
+
+proxy('delete', '/api/drinks/:id/reviews', 'review_delete', (req) => {
+  const id = parseStrictInt(req.params.id, 1, 10_000_000, null, 'drink_id');
+  if (!id.ok) return { __error: id.error };
+  return { drink_id: id.value };
+});
 
 app.get('/raw', (req, res) => res.status(200).send('Hello World!!!'));
 

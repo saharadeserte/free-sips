@@ -34,11 +34,13 @@ function processDrinkRequest(PDO $pdo, array $r): ?array
 
 function fail(string $error): array { return ['success' => false, 'error' => $error]; }
 
-function cleanText(mixed $raw, int $max): string
-{
-    $s = is_scalar($raw) ? trim((string)$raw) : '';
-    $s = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F]/u', '', $s) ?? '';
-    return mb_substr($s, 0, $max, 'UTF-8');
+function cleanText(mixed $raw, int $max, bool $allowNewlines = false): string {
+    if (!is_string($raw) && !is_numeric($raw)) return '';
+    $pattern = $allowNewlines
+        ? '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u'
+        : '/[\x00-\x1F\x7F]/u';
+    $s = preg_replace($pattern, '', (string)$raw) ?? '';
+    return mb_substr(trim($s), 0, $max, 'UTF-8');
 }
 
 function normalizeIngredient(mixed $raw): string
@@ -212,7 +214,7 @@ function upsertDrink(PDO $pdo, array $r): array
             $name,
             cleanText($r['category'] ?? '', 60) ?: null,
             cleanText($r['glass'] ?? '', 60) ?: null,
-            cleanText($r['instructions'] ?? '', 5000) ?: null,
+            cleanText($r['instructions'] ?? '', 2000, true),
             thumbOrNull($r['thumb_url'] ?? ''),
         ]);
         $id = (int)$pdo->lastInsertId();
@@ -427,12 +429,12 @@ function matchRecipes(PDO $pdo, array $r): array
     }
     if (!$ids) return ['success' => true, 'matches' => []];
 
-    $in   = implode(',', $ids);
-    $rows = $pdo->query(
+    $ph   = implode(',', array_fill(0, count($ids), '?'));
+    $stmt = $pdo->prepare(
         "SELECT drink_id, name, category, thumb_url, have_cnt, total_cnt
          FROM (
              SELECT d.drink_id, d.name, d.category, d.thumb_url,
-                    SUM(di.ingredient_id IN ($in)) AS have_cnt,
+                    SUM(di.ingredient_id IN ($ph)) AS have_cnt,
                     COUNT(*)                       AS total_cnt
              FROM drinks d
              JOIN drink_ingredients di ON di.drink_id = d.drink_id
@@ -441,29 +443,54 @@ function matchRecipes(PDO $pdo, array $r): array
          ) AS matched
          WHERE have_cnt > 0
          ORDER BY (have_cnt / total_cnt) DESC, (total_cnt - have_cnt) ASC, name
-         LIMIT $limit"
-    )->fetchAll();
+         LIMIT ?"
+    );
+    foreach ($ids as $i => $id) {
+        $stmt->bindValue($i + 1, $id, PDO::PARAM_INT);
+    }
+    $stmt->bindValue(count($ids) + 1, $limit, PDO::PARAM_INT);
+    $stmt->execute();
+    $rows = $stmt->fetchAll();
 
-    $missing = $pdo->prepare(
-        "SELECT i.name FROM drink_ingredients di
+    if (!$rows) return ['success' => true, 'matches' => []];
+
+    // Fetch missing ingredients for all matched drinks in a single prepared query
+    $drinkIds = array_map(static fn (array $x): int => (int)$x['drink_id'], $rows);
+    $dPh      = implode(',', array_fill(0, count($drinkIds), '?'));
+    $mStmt    = $pdo->prepare(
+        "SELECT di.drink_id, i.name
+         FROM drink_ingredients di
          JOIN ingredients i ON i.ingredient_id = di.ingredient_id
-         WHERE di.drink_id = ? AND di.ingredient_id NOT IN ($in)
+         WHERE di.drink_id IN ($dPh) AND di.ingredient_id NOT IN ($ph)
          ORDER BY di.position"
     );
+    $pos = 1;
+    foreach ($drinkIds as $dId) {
+        $mStmt->bindValue($pos++, $dId, PDO::PARAM_INT);
+    }
+    foreach ($ids as $ingId) {
+        $mStmt->bindValue($pos++, $ingId, PDO::PARAM_INT);
+    }
+    $mStmt->execute();
+
+    $missing = [];
+    foreach ($mStmt->fetchAll() as $m) {
+        $missing[(int)$m['drink_id']][] = $m['name'];
+    }
 
     $matches = array_map(static function (array $x) use ($missing): array {
-        $missing->execute([(int)$x['drink_id']]);
+        $id    = (int)$x['drink_id'];
         $have  = (int)$x['have_cnt'];
         $total = (int)$x['total_cnt'];
         return [
-            'drink_id'  => (int)$x['drink_id'],
+            'drink_id'  => $id,
             'name'      => $x['name'],
             'category'  => $x['category'],
             'thumb_url' => $x['thumb_url'],
             'have'      => $have,
             'total'     => $total,
             'can_make'  => $have === $total,
-            'missing'   => $missing->fetchAll(PDO::FETCH_COLUMN),
+            'missing'   => $missing[$id] ?? [],
         ];
     }, $rows);
 
@@ -478,9 +505,8 @@ function submitRecipe(PDO $pdo, array $r): array
     if ($uid === null) return fail('not_logged_in');
 
     $name = cleanText($r['name'] ?? '', 100);
-    $instructions = cleanText($r['instructions'] ?? '', 2000);
-    if (mb_strlen($name) < 3 || mb_strlen($instructions) < 10) return fail('missing_fields');
-
+    $instructions = cleanText($r['instructions'] ?? '', 2000, true);
+    if (mb_strlen($name, 'UTF-8') < 3 || mb_strlen($instructions, 'UTF-8') < 10) return fail('missing_fields');
     $ingredients = parseIngredients($r['ingredients'] ?? null);
     if (!$ingredients) return fail('invalid_ingredients');
 
@@ -523,7 +549,7 @@ function submitReview(PDO $pdo, array $r): array
     $rating  = filter_var($r['rating'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 5]]);
     if ($drinkId === false) return fail('invalid_drink_id');
     if ($rating === false)  return fail('invalid_rating');
-    $comment = cleanText($r['comment'] ?? '', 1000);
+    $comment = cleanText($r['comment'] ?? '', 1000, true);
 
     $vis = $pdo->prepare("SELECT 1 FROM drinks WHERE drink_id = ? AND (status = 'published' OR created_by = ?)");
     $vis->execute([$drinkId, $uid]);
