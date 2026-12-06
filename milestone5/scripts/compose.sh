@@ -68,7 +68,7 @@ define database2 database2 100.92.194.98 22 "$REPO" \
 
 define database3   jja      100.72.228.125  22 "$REPO"\
     "bash scripts/start_database.sh"\
-    "pkill-f '[w]orker\.php|[a]mqp_co[nm]s' || true"\
+    "pkill -f '[w]orker\.php|[a]mqp_co[nm]s' || true"\
     "systemctl is-active --quiet mariadb && pgrep -f '[w]orker\.php|[a]mqp_co[nm]s' >/dev/null"
 
 #Backend-Databases
@@ -96,12 +96,12 @@ define be-fe2    frontend   100.82.21.127  22    "$REPO" \
 #Frontends
 define frontend  frontend   100.82.21.127  22    "$REPO" \
     "bash scripts/start_fe.sh" \
-    "fuser -k 7812/tcp 2>/dev/null || true" \
+    "pm2 stop freespirit-fe 2>/dev/null || true" \
     "curl -fs --max-time 2 http://localhost:7812/raw >/dev/null"
 
 define frontend2 jja        100.73.110.84  22    "$REPO" \
     "bash scripts/start_fe.sh" \
-    "fuser -k 7812/tcp 2>/dev/null || true" \
+    "pm2 stop freespirit-fe 2>/dev/null || true" \
     "curl -fs --max-time 2 http://localhost:7812/raw >/dev/null"
 
 # True if $1 is an address this machine owns.
