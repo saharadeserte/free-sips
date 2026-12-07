@@ -7,7 +7,7 @@ using BCrypt.Net;
 
 public class AuthService
 {
-    public record Session(int UserId, string Username);
+    public record Session(int UserId, string Username, string Role);
     private const string InvalidLogin = "Invalid username or password.";
     private const int MaxPayloadBytes = 32_768;
 

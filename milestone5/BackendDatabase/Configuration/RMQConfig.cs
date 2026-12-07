@@ -19,8 +19,20 @@ public class RMQCredentials
     public int PrefetchCount { get; set; } = 1;
     public int ReplyTimeoutSeconds { get; set; } = 3;
 
+    // Requests larger than this are rejected before they reach the database.
+    public int MaxPayloadBytes { get; set; } = 65536;
+
+    // Maximum requests waiting on the database at once. Beyond this, new requests get "busy".
+    public int MaxPendingRequests { get; set; } = 200;
+
+    // Comma-separated list of actions the relay will forward. Required, with no default.
+    public string AllowedActions { get; set; } = "";
+
     public string[] GetHosts() =>
         Hosts.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    public string[] GetAllowedActions() =>
+        AllowedActions.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     public void Validate()
     {

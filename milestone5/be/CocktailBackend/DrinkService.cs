@@ -9,6 +9,29 @@ public class DrinkService
 
     private static readonly Dictionary<string, Route> Routes = new()
     {
+        ["user_drinks"] = new("user_drinks", false, new[]
+        {
+            new FieldSpec("username", FieldKind.String, MaxLen: 50),
+        }),
+        ["recipe_update"] = new("update_recipe", true, new[]
+        {
+            new FieldSpec("drink_id", FieldKind.Int, MinVal: 1, MaxVal: 10_000_000),
+            new FieldSpec("name", FieldKind.String, MaxLen: 100),
+            new FieldSpec("category", FieldKind.String, MaxLen: 60),
+            new FieldSpec("glass", FieldKind.String, MaxLen: 60),
+            new FieldSpec("instructions", FieldKind.MultilineString, MaxLen: 2000),
+            new FieldSpec("thumb_url", FieldKind.HttpsUrl, MaxLen: 255),
+            new FieldSpec("ingredients", FieldKind.IngredientList, MaxLen: 100, MaxVal: 15),
+        }),
+        ["recipe_delete"] = new("delete_recipe", true, new[]
+        {
+            new FieldSpec("drink_id", FieldKind.Int, MinVal: 1, MaxVal: 10_000_000),
+        }),
+        ["admin_dashboard"] = new("admin_dashboard", true, Array.Empty<FieldSpec>()),
+        ["account_delete"] = new("delete_user", true, new[]
+        {
+            new FieldSpec("target_username", FieldKind.String, MaxLen: 50),
+        }),
         // public (a logged-in user additionally sees their own pending recipes on drinks_list / drink_get)
         ["drinks_list"] = new("list_drinks", false, new[]
         {

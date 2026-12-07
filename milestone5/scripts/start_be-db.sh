@@ -6,9 +6,9 @@ APP_DIR="$(cd "$SCRIPT_DIR/../BackendDatabase" && pwd)"
 
 echo "[*] Checking for existing instances of $SERVICE_NAME..."
 
-if pgrep -x "dotnet" > /dev/null; then
+if pgrep -f "dotnet run --no-launch-profile" > /dev/null; then
     echo "[!] Terminating existing dotnet process(es)..."
-    pkill -x "dotnet" 2>/dev/null || true
+    pkill -f 'dotnet run --no-launch-profile' 2>/dev/null || true
     sleep 1
 fi
 

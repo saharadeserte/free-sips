@@ -74,12 +74,12 @@ define database3   jja      100.72.228.125  22 "$REPO"\
 #Backend-Databases
 define be-db     pablob123  100.127.68.78  22    "$REPO" \
     "bash scripts/start_be-db.sh" \
-    "pkill -x dotnet || true" \
+    "pkill -f '[d]otnet run --no-launch-profile' || true" \
     "curl -fs --max-time 2 http://localhost:5000/ >/dev/null"
 
 define bedb2      bedb2      100.106.76.85   22  "$REPO"\
      "bash scripts/start_be-db.sh"\
-     "pkill -x dotnet || true"\
+     "pkill -f '[d]otnet run --no-launch-profile' || true"\
      "curl -fs --max-time 2 http://localhost:5000/ >/dev/null"
 
 #Backend-Frontend
