@@ -37,7 +37,11 @@ public class AuthService
             ? nameEl.GetString() ?? ""
             : "";
 
-        return new Session(userId, username);
+        var role = u.TryGetProperty("role", out var roleEl) && roleEl.ValueKind == JsonValueKind.String
+            ? roleEl.GetString() ?? "user"
+            : "user";
+
+        return new Session(userId, username, role);
     }
 
     public async Task<string> ProcessRequestAsync(string jsonPayload, CancellationToken token)
@@ -260,7 +264,7 @@ public class AuthService
         var token = GetString(root, "token");
         var s = await GetSessionAsync(token);
         if (s != null)
-            return JsonSerializer.Serialize(new { success = true, user = new { username = s.Username } });
+            return JsonSerializer.Serialize(new { success = true, user = new { username = s.Username, role = s.Role } });
 
         return JsonSerializer.Serialize(new { success = false });
     }

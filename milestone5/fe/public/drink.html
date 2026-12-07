@@ -23,6 +23,25 @@
             border-radius: 16px;
             background: var(--blush);
         }
+        .creator-byline {
+            margin: 4px 0 6px;
+            font-size: 0.95rem;
+            color: var(--mauve);
+        }
+        .creator-byline a,
+        .review-user-link {
+            color: var(--deep);
+            font-weight: 700;
+            text-decoration: none;
+        }
+        .creator-byline a:hover,
+        .review-user-link:hover {
+            text-decoration: underline;
+        }
+        html[data-theme="midnight"] .creator-byline a,
+        html[data-theme="midnight"] .review-user-link {
+            color: #f2f4ff;
+        }
         .ing-list {
             padding-left: 20px;
             margin: 8px 0 16px;
@@ -72,6 +91,13 @@
             return n;
         }
 
+        function profileLink(username, className = '') {
+            return el('a', {
+                href: `/profile/${encodeURIComponent(username)}`,
+                className
+            }, `@${username}`);
+        }
+
         const drinkId = Number.parseInt(window.location.pathname.split('/').pop(), 10);
 
         async function loadDrink() {
@@ -105,6 +131,15 @@
                 const info = el('div');
                 const badge = el('span', { className: 'badge' }, d.category || 'Non-Alcoholic');
                 const title = el('h1', { style: 'font-size:2rem;margin-top:4px;' }, d.name);
+
+                info.append(badge, title);
+
+                if (d.source === 'user' && d.creator_username) {
+                    const byline = el('p', { className: 'creator-byline' });
+                    byline.append(document.createTextNode('Posted by '), profileLink(d.creator_username));
+                    info.append(byline);
+                }
+
                 const meta = el('p', { className: 'tagline' },
                     `${d.glass ? `Served in: ${d.glass} · ` : ''}${d.review_count ? `★ ${d.avg_rating} (${d.review_count} reviews)` : 'No reviews yet'}`
                 );
@@ -118,7 +153,7 @@
                 const instTitle = el('h3', { style: 'margin:16px 0 6px;' }, 'Instructions');
                 const inst = el('p', { style: 'line-height:1.5;' }, d.instructions || 'Mix and enjoy!');
 
-                info.append(badge, title, meta, ingTitle, ul, instTitle, inst);
+                info.append(meta, ingTitle, ul, instTitle, inst);
                 hero.append(info);
                 container.append(hero);
 
@@ -143,8 +178,15 @@
                 d.reviews.forEach((rv) => {
                     const stars = Math.max(0, Math.min(5, Number.parseInt(rv.rating, 10) || 0));
                     const card = el('div', { className: 'review-card' });
+                    const header = el('strong');
+                    header.append(document.createTextNode(`${'★'.repeat(stars)}${'☆'.repeat(5 - stars)}  `));
+                    if (rv.username) {
+                        header.append(profileLink(rv.username, 'review-user-link'));
+                    } else {
+                        header.append(document.createTextNode('User'));
+                    }
                     card.append(
-                        el('strong', {}, `${'★'.repeat(stars)}${'☆'.repeat(5 - stars)}  ${rv.username || 'User'}`),
+                        header,
                         el('p', { style: 'margin:6px 0 0;' }, rv.comment || '')
                     );
                     list.append(card);

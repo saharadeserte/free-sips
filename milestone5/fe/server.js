@@ -606,6 +606,109 @@ proxy('delete', '/api/drinks/:id/reviews', 'review_delete', (req) => {
 
 app.get('/raw', (req, res) => res.status(200).send('Hello World!!!'));
 
+// ===== Add to fe/server.js, after the /register page route =====
+app.get('/dashboard', async (req, res) => {
+  const s = await checkSession(req);
+  if (s.state !== 'ok') return res.redirect(302, '/login?next=/dashboard');
+  res.sendFile(path.join(__dirname, 'public', 'dashboard.html'));
+});
+
+const USERNAME_PARAM = (raw) => validateString(raw, 50, { required: true, min: 2, field: 'Username' });
+
+app.get('/profile/:username', (req, res) => {
+  if (!USERNAME_PARAM(req.params.username).ok) return res.status(400).send('Invalid username.');
+  res.sendFile(path.join(__dirname, 'public', 'profile.html'));
+});
+
+// /api/me must now include role. BE-FE's validate reply must carry it (see AuthService.cs note).
+
+app.get('/api/dashboard', async (req, res) => {
+  const s = await checkSession(req);
+  if (s.state === 'unavailable') return res.status(503).json({ success: false, error: 'Session check unavailable.' });
+  if (s.state !== 'ok') return res.status(401).json({ success: false, error: 'not_logged_in' });
+  const isAdmin = s.user.role === 'admin';
+  try {
+    const r = await rpc({ action: isAdmin ? 'admin_dashboard' : 'user_drinks', token: sessionToken(req) });
+    if (!r.success) return res.status(r.error === 'forbidden' ? 403 : 400).json(r);
+    res.json({ success: true, role: isAdmin ? 'admin' : 'user', username: s.user.username,
+               ...(isAdmin ? { users: r.users || [] } : { drinks: r.drinks || [] }) });
+  } catch (err) {
+    console.error('[!] dashboard failed:', err.message);
+    res.status(503).json({ success: false, error: 'Service is not responding. Please try again.' });
+  }
+});
+
+app.get('/api/profile/:username', async (req, res) => {
+  const u = USERNAME_PARAM(req.params.username);
+  if (!u.ok) return res.status(400).json({ success: false, error: u.error });
+  try {
+    const r = await rpc({ action: 'user_drinks', username: u.value });
+    if (!r.success) return res.status(400).json(r);
+    res.json({ success: true, username: u.value, drinks: r.drinks || [] });
+  } catch (err) {
+    res.status(503).json({ success: false, error: 'Service is not responding. Please try again.' });
+  }
+});
+
+function recipeBody(req) {
+  if (!isPlainObject(req.body)) return { __error: 'Invalid request body.' };
+  const name = validateString(req.body.name, 100, { required: true, field: 'Recipe name' });
+  const category = validateString(req.body.category, 60, { field: 'Category' });
+  const glass = validateString(req.body.glass, 60, { field: 'Glassware' });
+  const instructions = validateString(req.body.instructions, 2000, { required: true, allowNewlines: true, field: 'Instructions' });
+  const thumb = validateHttpsUrl(req.body.thumb_url);
+  for (const r of [name, category, glass, instructions, thumb]) if (!r.ok) return { __error: r.error };
+  const raw = req.body.ingredients;
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 15) return { __error: 'Add 1 to 15 ingredients.' };
+  const ingredients = [];
+  for (const i of raw) {
+    if (!isPlainObject(i)) return { __error: 'Invalid ingredient entry.' };
+    const n = validateString(i.name, 100, { required: true, field: 'Ingredient name' });
+    const m = validateString(i.measure, 60, { field: 'Ingredient measure' });
+    if (!n.ok) return { __error: n.error };
+    if (!m.ok) return { __error: m.error };
+    ingredients.push({ name: n.value, measure: m.value });
+  }
+  return { name: name.value, category: category.value, glass: glass.value,
+           instructions: instructions.value, thumb_url: thumb.value, ingredients };
+}
+const idParam = (req) => parseStrictInt(req.params.id, 1, 10_000_000, null, 'drink_id');
+
+proxy('put', '/api/recipes/:id', 'recipe_update', (req) => {
+  const id = idParam(req); if (!id.ok) return { __error: id.error };
+  const b = recipeBody(req); if (b.__error) return b;
+  return { drink_id: id.value, ...b };
+});
+proxy('delete', '/api/recipes/:id', 'recipe_delete', (req) => {
+  const id = idParam(req); if (!id.ok) return { __error: id.error };
+  return { drink_id: id.value };
+});
+
+// Needs a custom handler so 403 maps correctly and the cookie can be cleared on self-delete.
+async function deleteAccountRoute(req, res, targetRaw) {
+  const t = USERNAME_PARAM(targetRaw);
+  if (!t.ok) return res.status(400).json({ success: false, error: t.error });
+  try {
+    const r = await rpc({ action: 'account_delete', token: sessionToken(req), target_username: t.value });
+    const status = r.success ? 200 : r.error === 'not_logged_in' ? 401 : r.error === 'forbidden' ? 403 : 400;
+    if (r.success && r.deleted_self === true) {
+      res.setHeader('Set-Cookie', `${COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
+    }
+    res.status(status).json(r);
+  } catch (err) {
+    res.status(503).json({ success: false, error: 'Service is not responding. Please try again.' });
+  }
+}
+app.delete('/api/account', async (req, res) => {
+  if (!isPlainObject(req.body)) return res.status(400).json({ success: false, error: 'Invalid request body.' });
+  const s = await checkSession(req);
+  if (s.state !== 'ok') return res.status(401).json({ success: false, error: 'not_logged_in' });
+  // Self-delete only: the confirmation must equal the session's own username.
+  if (req.body.confirm_username !== s.user.username) return res.status(400).json({ success: false, error: 'Username does not match.' });
+  deleteAccountRoute(req, res, req.body.confirm_username);
+});
+app.delete('/api/admin/users/:username', (req, res) => deleteAccountRoute(req, res, req.params.username));
+
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`[*] FrontEnd service running on http://0.0.0.0:${PORT}`);
   sendCentralizedLog('INFO', `FrontEnd service booted successfully on port ${PORT}`);

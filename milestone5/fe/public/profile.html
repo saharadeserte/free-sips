@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Profile | FreeSpirit Sips</title>
+    <link rel="stylesheet" href="/styles.css">
+    <style>
+        .p-card { background: var(--cream); border: 2px solid var(--rose); border-radius: 18px; overflow: hidden; }
+        .p-card h2 { padding: 14px 16px; margin: 0; border-bottom: 1px solid var(--rose); }
+        .p-row { padding: 10px 16px; border-bottom: 1px solid var(--rose); }
+        .p-row:last-child { border-bottom: 0; }
+        .p-row a { color: var(--deep); font-weight: 600; }
+        .p-empty { padding: 14px 16px; color: var(--mauve); }
+    </style>
+</head>
+<body>
+    <header class="topbar"></header>
+    <main>
+        <div id="root"><p class="tagline">Loading...</p></div>
+    </main>
+    <div class="sip-border"></div>
+
+    <script src="/site.js"></script>
+    <script>
+        const root = document.getElementById('root');
+        const el = (tag, props = {}, text = '') => {
+            const n = document.createElement(tag);
+            Object.assign(n, props);
+            if (text) n.textContent = text;
+            return n;
+        };
+        const message = (t) => root.replaceChildren(el('p', { className: 'tagline' }, t));
+
+        (async () => {
+            let username = '';
+            try { username = decodeURIComponent(location.pathname.split('/').pop() || ''); } catch { }
+            if (username.length < 2 || username.length > 50 || /[\x00-\x1F\x7F]/.test(username)) {
+                return message('User not found.');
+            }
+            try {
+                const res = await fetch(`/api/profile/${encodeURIComponent(username)}`, { credentials: 'same-origin' });
+                const data = await res.json();
+                if (!data.success) return message(res.status === 404 || data.error === 'user_not_found' ? 'User not found.' : (data.error || 'Could not load profile.'));
+                document.title = `${data.username} | FreeSpirit Sips`;
+                const card = el('section', { className: 'p-card' });
+                card.append(el('h2', {}, `${data.username}'s Drinks`));
+                const drinks = data.drinks || [];
+                if (!drinks.length) card.append(el('div', { className: 'p-empty' }, "This user hasn't published any custom drinks yet."));
+                drinks.forEach((d) => {
+                    const row = el('div', { className: 'p-row' });
+                    row.append(el('a', { href: window.safeDrinkHref(d.drink_id) }, d.name || 'Untitled'));
+                    card.append(row);
+                });
+                root.replaceChildren(card);
+            } catch {
+                message('Could not load profile.');
+            }
+        })();
+    </script>
+</body>
+</html>

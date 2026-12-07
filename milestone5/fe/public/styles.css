@@ -380,3 +380,141 @@ h2 { font-family: Georgia, "Times New Roman", serif; color: var(--deep); margin:
     .search input { width: 135px; }
     h1 { font-size: 2rem; }
 }
+.fs-modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: grid; place-items: center; z-index: 2000; padding: 16px; }
+.fs-modal { background: var(--cream); color: var(--deep); border: 2px solid var(--rose); border-radius: 18px; padding: 20px; width: min(480px, 100%); }
+.fs-modal-head { display: flex; justify-content: space-between; align-items: center; }
+.fs-modal-head h2 { font-size: 1.2rem; margin: 0; }
+.fs-modal-x { background: none; border: 0; font-size: 1.1rem; cursor: pointer; color: var(--deep); }
+.fs-modal label { display: block; margin: 14px 0 6px; font-weight: 600; }
+.fs-modal input { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--rose); background: var(--white); color: var(--deep); font: inherit; }
+
+.fs-helper { position: fixed; bottom: 20px; right: 20px; z-index: 1000; }
+.fs-helper-btn { width: 44px; height: 44px; border-radius: 50%; border: 2px solid var(--deep); background: var(--orange); color: var(--deep); font-weight: 700; font-size: 1.2rem; cursor: pointer; }
+.fs-helper-panel { position: absolute; bottom: 54px; right: 0; width: 250px; background: var(--cream); color: var(--deep); border: 2px solid var(--rose); border-radius: 14px; padding: 12px 14px; box-shadow: 0 8px 20px rgba(0,0,0,.2); }
+.fs-helper-panel[hidden] { display: none; }
+.fs-helper-top { display: flex; justify-content: space-between; align-items: center; }
+.fs-helper-top button { background: none; border: 0; cursor: pointer; color: var(--deep); }
+.fs-helper-panel ul { list-style: none; padding: 0; margin: 8px 0; }
+.fs-helper-panel li a { color: var(--deep); font-weight: 600; text-decoration: none; }
+.fs-helper-panel p { font-size: .82rem; margin: 6px 0 0; }
+.fs-helper { bottom: 70px; }
+@media (max-width: 560px) { .fs-helper { right: 10px; } .fs-helper-panel { width: 220px; } }
+
+/* ---------- 3D Drop-Shadow Orange Action Buttons ---------- */
+.cta-browse,
+.pantry-form button,
+.surprise-btn,
+.btn-orange {
+    background: var(--orange);
+    color: var(--deep);
+    border: 2px solid var(--deep);
+    border-radius: 9999px;
+    padding: 8px 18px;
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 4px 0 var(--deep), 0 6px 14px rgba(0, 0, 0, 0.16);
+    transition: transform 0.1s ease, box-shadow 0.1s ease, background 0.15s ease;
+}
+.cta-browse:hover,
+.pantry-form button:hover:not(:disabled),
+.surprise-btn:hover:not(:disabled),
+.btn-orange:hover:not(:disabled) {
+    background: var(--orange-dark);
+    color: var(--white);
+    transform: translateY(-1px);
+    box-shadow: 0 5px 0 var(--deep), 0 8px 16px rgba(0, 0, 0, 0.2);
+}
+.cta-browse:active,
+.pantry-form button:active:not(:disabled),
+.surprise-btn:active:not(:disabled),
+.btn-orange:active:not(:disabled) {
+    transform: translateY(3px);
+    box-shadow: 0 1px 0 var(--deep);
+}
+.pantry-form button:disabled,
+.surprise-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    box-shadow: none;
+}
+
+/* ---------- Danger Button (Delete Account) ---------- */
+.btn-danger {
+    width: 100%;
+    margin-top: 14px;
+    background: #c93b3b;
+    color: #ffffff;
+    border: 2px solid #7f1d1d;
+    border-radius: 9999px;
+    padding: 12px 16px;
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 3px 0 #7f1d1d;
+    transition: transform 0.1s ease, background 0.15s ease;
+}
+.btn-danger:hover:not(:disabled) {
+    background: #a1182b;
+}
+.btn-danger:active:not(:disabled) {
+    transform: translateY(2px);
+    box-shadow: 0 1px 0 #7f1d1d;
+}
+.btn-danger:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/* ---------- Full-Width Contrasting About Footer ---------- */
+.about-footer {
+    width: 100%;
+    margin-top: 32px;
+    padding: 28px 20px 84px;
+    background: #f5c6d0;
+    border-top: 2px solid var(--rose);
+    color: var(--deep);
+}
+.about-footer-inner {
+    max-width: 860px;
+    margin: 0 auto;
+}
+.about-footer h2 {
+    font-size: 1.25rem;
+    margin: 0 0 8px;
+}
+.about-footer p {
+    margin: 0;
+    line-height: 1.55;
+    font-size: 0.95rem;
+}
+html[data-theme="matcha"] .about-footer {
+    background: #cbe3d1;
+}
+html[data-theme="midnight"] .about-footer {
+    background: #1a1e36;
+    color: #f2f4ff;
+    border-top-color: #3b4269;
+}
+html[data-theme="sunset"] .about-footer {
+    background: #f9d1b8;
+}
+
+/* ---------- Midnight Theme Contrast ---------- */
+html[data-theme="midnight"] .fs-modal,
+html[data-theme="midnight"] .fs-modal-x,
+html[data-theme="midnight"] .fs-helper-panel,
+html[data-theme="midnight"] .fs-helper-panel li a,
+html[data-theme="midnight"] .fs-helper-top button,
+html[data-theme="midnight"] .u-head a,
+html[data-theme="midnight"] .r-row a,
+html[data-theme="midnight"] .p-row a,
+html[data-theme="midnight"] .drink-list a,
+html[data-theme="midnight"] .section-head a,
+html[data-theme="midnight"] .theme-btn {
+    color: #f2f4ff;
+}
+html[data-theme="midnight"] .fs-modal input {
+    color: #f2f4ff;
+    background: #181b2e;
+}

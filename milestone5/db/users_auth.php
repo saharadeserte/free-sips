@@ -31,8 +31,8 @@ function processRequest(PDO $pdo, array $request): array
 
         case 'session_delete':
             return deleteSession($pdo, $request);
-	        
-	case 'admin_dashboard':
+
+        case 'admin_dashboard':
             return adminDashboard($pdo, $request);
 
         case 'delete_user':
@@ -275,8 +275,9 @@ function updatePasswordHash(PDO $pdo, array $request): array
     return ['success' => false, 'error' => 'hash_changed'];
 }
 
-function createSession(PDO $pdo, array $req): array {
-        $userId = (int)($req['user_id'] ?? 0);
+function createSession(PDO $pdo, array $req): array
+{
+    $userId = (int)($req['user_id'] ?? 0);
     $token  = (string)($req['token'] ?? '');
     if ($userId <= 0 || $token === '') {
         return ['success' => false, 'error' => 'invalid_input'];
@@ -293,39 +294,6 @@ function createSession(PDO $pdo, array $req): array {
     $stmt->execute([':hash' => $hash, ':uid' => $userId]);
 
     return ['success' => true];
-}
-
-function validateSession(PDO $pdo, array $req): array {
-    $token = (string)($req['token'] ?? '');
-    if ($token === '') {
-        return ['success' => false];
-    }
-    $hash = hash('sha256', $token);
-    $stmt = $pdo->prepare(
-        "SELECT u.user_id, u.username, u.role
-         FROM user_sessions s
-         JOIN users u ON u.user_id = s.user_id
-         WHERE s.token_hash = :hash
-           AND s.expires_at > UTC_TIMESTAMP()
-           AND u.is_active = 1
-         LIMIT 1"
-    );
-
-    $stmt->execute([':hash' => $hash]);
-    $row = $stmt->fetch(PDO::FETCH_ASSOC);
-
-    if (!$row) {
-        return ['success' => false];
-    }
-
-    return [
-        'success' => true,
-        'user' => [
-            'user_id'  => (int)$row['user_id'],
-            'username' => $row['username'],
-            'role'     => $row['role'],
-        ]
-    ];
 }
 
 function isAdmin(PDO $pdo, int $userId): bool
@@ -345,98 +313,121 @@ function callerFromToken(PDO $pdo, array $req): ?array
     return $session['success'] ? $session['user'] : null;
 }
 
-function adminDashboard(PDO $pdo, array $req): array
+function validateSession(PDO $pdo, array $req): array
 {
-    $caller = callerFromToken($pdo, $req);
-    if ($caller === null) {
-        return ['success' => false, 'error' => 'not_logged_in'];
-    } if (!isAdmin($pdo, $caller['user_id'])) {
-        return ['success' => false, 'error' => 'forbidden'];
+    $token = (string)($req['token'] ?? '');
+    if ($token === '') {
+        return ['success' => false];
     }
 
-    $userStmt = $pdo->prepare(
-        "SELECT COUNT(*) AS total,
-                SUM(is_active = 1) AS active,
-                SUM(role = 'admin') AS admins
-         FROM users"
+    $hash = hash('sha256', $token);
+    $stmt = $pdo->prepare(
+        "SELECT u.user_id, u.username, u.role
+         FROM user_sessions s
+         JOIN users u ON u.user_id = s.user_id
+         WHERE s.token_hash = :hash
+           AND s.expires_at > UTC_TIMESTAMP()
+           AND u.is_active = 1
+         LIMIT 1"
     );
-$userStmt->execute();
-    $users = $userStmt->fetch(PDO::FETCH_ASSOC);
+    $stmt->execute([':hash' => $hash]);
+    $row = $stmt->fetch(PDO::FETCH_ASSOC);
 
-    $drinkStmt = $pdo->prepare(
-        "SELECT status, COUNT(*) AS count FROM drinks GROUP BY status"
-    );
-    $drinkStmt->execute();
-    $drinksByStatus = [];
-    foreach ($drinkStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-        $drinksByStatus[$row['status']] = (int)$row['count'];
+    if (!$row) {
+        return ['success' => false];
     }
-    $userStmt->execute();
-    $users = $userStmt->fetch(PDO::FETCH_ASSOC);
-
-    $drinkStmt = $pdo->prepare(
-        "SELECT status, COUNT(*) AS count FROM drinks GROUP BY status"
-    );
-    $drinkStmt->execute();
-    $drinksByStatus = [];
-    foreach ($drinkStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-        $drinksByStatus[$row['status']] = (int)$row['count'];
-    }
-
-    $sessionStmt = $pdo->prepare(
-        "SELECT COUNT(*) FROM user_sessions WHERE expires_at > UTC_TIMESTAMP()"
-    );
-    $sessionStmt->execute();
 
     return [
         'success' => true,
-        'dashboard' => [
-            'users' => [
-                'total'  => (int)$users['total'],
-                'active' => (int)$users['active'],
-                'admins' => (int)$users['admins'],
-            ],
-            'drinks'          => $drinksByStatus,
-            'active_sessions' => (int)$sessionStmt->fetchColumn(),
+        'user' => [
+            'user_id'  => (int)$row['user_id'],
+            'username' => $row['username'],
+            'role'     => $row['role'] ?? 'user',
         ],
     ];
 }
 
-function deleteUserAccount(PDO $pdo, array $req): array
+function adminDashboard(PDO $pdo, array $req): array
 {
-    $caller = callerFromToken($pdo, $req);
-    if ($caller === null) {
-        return ['success' => false, 'error' => 'not_logged_in'];
-    }
-
-    $targetId = filter_var($req['target_user_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-    if ($targetId === false) {
-        return ['success' => false, 'error' => 'invalid_target'];
-    }
-
-    $callerId = $caller['user_id'];
-    if ($callerId !== $targetId && !isAdmin($pdo, $callerId)) {
+    $callerId = (int)($req['user_id'] ?? 0);
+    if ($callerId <= 0 || !isAdmin($pdo, $callerId)) {
         return ['success' => false, 'error' => 'forbidden'];
     }
-    $deleted = inTransaction($pdo, function () use ($pdo, $targetId): int {
-        $pdo->prepare('DELETE FROM user_sessions WHERE user_id = :id')->execute([':id' => $targetId]);
-        $pdo->prepare('DELETE FROM pantry_items WHERE user_id = :id')->execute([':id' => $targetId]);
-        $pdo->prepare('DELETE FROM reviews WHERE user_id = :id')->execute([':id' => $targetId]);
-        // Keep community recipes but detach them from the deleted account
-        $pdo->prepare('UPDATE drinks SET created_by = NULL WHERE created_by = :id')->execute([':id' => $targetId]);
 
-        $stmt = $pdo->prepare('DELETE FROM users WHERE user_id = :id');
-        $stmt->execute([':id' => $targetId]);
-        return $stmt->rowCount();
-    });
-    if ($deleted === 0) {
+    $uStmt = $pdo->prepare("SELECT user_id, username, role FROM users ORDER BY username ASC");
+    $uStmt->execute();
+    $users = $uStmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $dStmt = $pdo->prepare(
+        "SELECT drink_id, name, category, status, created_by
+         FROM drinks
+         WHERE source = 'user' AND created_by IS NOT NULL
+         ORDER BY name ASC"
+    );
+    $dStmt->execute();
+
+    $drinksByUser = [];
+    foreach ($dStmt->fetchAll(PDO::FETCH_ASSOC) as $d) {
+        $drinksByUser[(int)$d['created_by']][] = [
+            'drink_id' => (int)$d['drink_id'],
+            'name'     => $d['name'],
+            'category' => $d['category'],
+            'status'   => $d['status'],
+        ];
+    }
+
+    $out = [];
+    foreach ($users as $u) {
+        $uid = (int)$u['user_id'];
+        $out[] = [
+            'user_id'  => $uid,
+            'username' => $u['username'],
+            'role'     => $u['role'] ?? 'user',
+            'drinks'   => $drinksByUser[$uid] ?? [],
+        ];
+    }
+
+    return ['success' => true, 'users' => $out];
+}
+
+function deleteUserAccount(PDO $pdo, array $req): array
+{
+    $callerId = (int)($req['user_id'] ?? 0);
+    $targetUsername = trim((string)($req['target_username'] ?? ''));
+    if ($callerId <= 0 || $targetUsername === '') {
+        return ['success' => false, 'error' => 'invalid_input'];
+    }
+
+    $stmt = $pdo->prepare("SELECT user_id, username FROM users WHERE username = ? LIMIT 1");
+    $stmt->execute([$targetUsername]);
+    $target = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$target) {
         return ['success' => false, 'error' => 'user_not_found'];
     }
 
-    return ['success' => true, 'deleted_user_id' => $targetId];
+    $targetId = (int)$target['user_id'];
+    $isSelf = ($callerId === $targetId);
+    if (!$isSelf && !isAdmin($pdo, $callerId)) {
+        return ['success' => false, 'error' => 'forbidden'];
+    }
+
+    $pdo->beginTransaction();
+    try {
+        $pdo->prepare("DELETE FROM drinks WHERE source = 'user' AND created_by = ?")->execute([$targetId]);
+        $pdo->prepare("DELETE FROM user_sessions WHERE user_id = ?")->execute([$targetId]);
+        $pdo->prepare("DELETE FROM pantry_items WHERE user_id = ?")->execute([$targetId]);
+        $pdo->prepare("DELETE FROM reviews WHERE user_id = ?")->execute([$targetId]);
+        $pdo->prepare("DELETE FROM users WHERE user_id = ?")->execute([$targetId]);
+        $pdo->commit();
+        return ['success' => true, 'deleted_self' => $isSelf];
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        return ['success' => false, 'error' => 'database_error'];
+    }
 }
 
-function deleteSession(PDO $pdo, array $req): array {
+function deleteSession(PDO $pdo, array $req): array
+{
     $token = (string)($req['token'] ?? '');
     if ($token !== '') {
         $stmt = $pdo->prepare("DELETE FROM user_sessions WHERE token_hash = :hash");

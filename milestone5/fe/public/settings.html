@@ -27,6 +27,15 @@
             border-color: var(--orange);
             outline: 3px solid var(--orange);
         }
+        .danger-card {
+            border-color: #c93b3b;
+        }
+        .danger-card h2 {
+            color: #a1182b;
+        }
+        html[data-theme="midnight"] .danger-card h2 {
+            color: #ff8a8a;
+        }
     </style>
 </head>
 <body>
@@ -62,6 +71,12 @@
             </form>
             <p id="settingsMsg" class="form-message" hidden></p>
         </section>
+
+        <section class="auth-card danger-card" style="max-width:540px;">
+            <h2>Delete Account</h2>
+            <p class="hint">Permanently deletes your account, pantry items, reviews, and custom drink recipes. This cannot be undone.</p>
+            <button id="deleteAccountBtn" type="button" class="btn-danger" disabled>Delete Account</button>
+        </section>
     </main>
     <div class="sip-border"></div>
 
@@ -80,10 +95,37 @@
         });
         syncThemeButtons();
 
+        let activeUsername = '';
+        const deleteBtn = document.getElementById('deleteAccountBtn');
+
         window.addEventListener('fs:auth', (e) => {
             if (e.detail.user) {
-                document.getElementById('newUsername').placeholder = e.detail.user.username;
+                activeUsername = e.detail.user.username;
+                document.getElementById('newUsername').placeholder = activeUsername;
+                deleteBtn.disabled = false;
+            } else {
+                activeUsername = '';
+                deleteBtn.disabled = true;
             }
+        });
+
+        deleteBtn.addEventListener('click', () => {
+            if (!activeUsername || !window.openDeleteUserModal) return;
+            window.openDeleteUserModal(activeUsername, {
+                isSelf: true,
+                onConfirm: async () => {
+                    const r = await fetch('/api/account', {
+                        method: 'DELETE',
+                        credentials: 'same-origin',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ confirm_username: activeUsername })
+                    }).then((x) => x.json()).catch(() => ({ success: false, error: 'Server error. Please try again.' }));
+                    if (r.success) {
+                        window.location.href = '/landing';
+                    }
+                    return r;
+                }
+            });
         });
 
         const form = document.getElementById('settingsForm');

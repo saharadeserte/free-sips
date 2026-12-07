@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard | FreeSpirit Sips</title>
+    <link rel="stylesheet" href="/styles.css">
+    <style>
+        .dash-list { max-height: 70vh; overflow-y: auto; border: 2px solid var(--rose); border-radius: 18px; }
+        .u-card { background: var(--cream); border-bottom: 2px solid var(--rose); }
+        .u-card:last-child { border-bottom: 0; }
+        .u-head { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; font-weight: 700; border-bottom: 1px solid var(--rose); }
+        .u-head a { color: var(--deep); }
+        .admin-badge { background: var(--orange); color: var(--deep); border-radius: 9999px; font-size: .75rem; padding: 2px 8px; margin-left: 8px; }
+        .trash-btn { background: none; border: 0; font-size: 1.3rem; cursor: pointer; }
+        .r-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 16px; }
+        .r-row a { color: var(--deep); font-weight: 600; }
+        .r-actions { display: flex; gap: 14px; }
+        .r-actions a, .r-actions button { background: none; border: 0; font: inherit; color: var(--mauve); text-decoration: underline; cursor: pointer; padding: 0; }
+        .r-actions .del { color: #a1182b; }
+        .empty { padding: 10px 16px; color: var(--mauve); }
+    </style>
+</head>
+<body>
+    <header class="topbar"></header>
+    <main>
+        <h1 id="pageTitle">Dashboard</h1>
+        <p id="status" class="tagline">Loading...</p>
+        <div id="root"></div>
+    </main>
+    <div class="sip-border"></div>
+
+    <script src="/site.js"></script>
+    <script>
+        const root = document.getElementById('root');
+        const statusEl = document.getElementById('status');
+        const el = (tag, props = {}, text = '') => {
+            const n = document.createElement(tag);
+            Object.assign(n, props);
+            if (text) n.textContent = text;
+            return n;
+        };
+
+        async function api(method, url) {
+            try {
+                const res = await fetch(url, { method, credentials: 'same-origin' });
+                const data = await res.json().catch(() => ({}));
+                return { status: res.status, ...data };
+            } catch {
+                return { success: false, error: 'Could not reach the server.' };
+            }
+        }
+
+        function recipeRow(d, rowEl) {
+            const row = el('div', { className: 'r-row' });
+            const name = el('a', { href: window.safeDrinkHref(d.drink_id) }, d.name || 'Untitled');
+            const left = el('span');
+            left.append(name);
+            if (d.status === 'pending') left.append(el('em', {}, ' (pending)'));
+
+            const actions = el('div', { className: 'r-actions' });
+            const id = Number.parseInt(d.drink_id, 10);
+            actions.append(el('a', { href: `/share?edit=${id}` }, 'Edit'));
+            const del = el('button', { type: 'button', className: 'del' }, 'Delete');
+            del.addEventListener('click', async () => {
+                if (!confirm(`Delete "${d.name}"? This cannot be undone.`)) return;
+                del.disabled = true;
+                const r = await api('DELETE', `/api/recipes/${id}`);
+                if (r.success) {
+                    row.remove();
+                    if (rowEl && !rowEl.querySelector('.r-row')) rowEl.append(el('div', { className: 'empty' }, '(No custom recipes)'));
+                } else {
+                    del.disabled = false;
+                    alert(r.error === 'forbidden' ? 'You can only delete your own recipes.' : (r.error || 'Delete failed.'));
+                }
+            });
+            actions.append(del);
+            row.append(left, actions);
+            return row;
+        }
+
+        function trashButton(label, onClick) {
+            const b = el('button', { type: 'button', className: 'trash-btn', title: label }, '🗑️');
+            b.setAttribute('aria-label', label);
+            b.addEventListener('click', onClick);
+            return b;
+        }
+
+        function renderUser(data) {
+            document.getElementById('pageTitle').textContent = 'Dashboard';
+            statusEl.hidden = true;
+            const card = el('section', { className: 'u-card auth-card', style: 'max-width:100%;padding:0;margin:0;' });
+            const head = el('div', { className: 'u-head' });
+            head.append(el('span', {}, data.username), trashButton('Delete account', () =>
+                window.openDeleteUserModal(data.username, {
+                    isSelf: true,
+                    onConfirm: async () => {
+                        const r = await fetch('/api/account', {
+                            method: 'DELETE', credentials: 'same-origin',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ confirm_username: data.username })
+                        }).then((x) => x.json()).catch(() => ({ success: false, error: 'Server error.' }));
+                        if (r.success) location.href = '/landing';
+                        return r;
+                    }
+                })));
+            card.append(head);
+            const drinks = data.drinks || [];
+            if (!drinks.length) {
+                const p = el('div', { className: 'empty' }, "You haven't posted any custom drinks yet. ");
+                p.append(el('a', { href: '/share' }, 'Share one'));
+                card.append(p);
+            } else {
+                drinks.forEach((d) => card.append(recipeRow(d, card)));
+            }
+            root.replaceChildren(card);
+        }
+
+        function renderAdmin(data) {
+            document.getElementById('pageTitle').textContent = 'Users & Custom Recipes (sorted A-Z)';
+            statusEl.hidden = true;
+            const list = el('div', { className: 'dash-list' });
+            const users = [...(data.users || [])].sort((a, b) =>
+                String(a.username).localeCompare(String(b.username), undefined, { sensitivity: 'base' }));
+            users.forEach((u) => {
+                const card = el('div', { className: 'u-card' });
+                const head = el('div', { className: 'u-head' });
+                const nameWrap = el('span');
+                nameWrap.append(el('a', { href: `/profile/${encodeURIComponent(u.username)}` }, u.username));
+                if (u.role === 'admin') nameWrap.append(el('span', { className: 'admin-badge' }, 'Admin'));
+                head.append(nameWrap, trashButton('Delete user', () =>
+                    window.openDeleteUserModal(u.username, {
+                        isSelf: u.username === data.username,
+                        onConfirm: async () => {
+                            const r = await fetch(`/api/admin/users/${encodeURIComponent(u.username)}`, {
+                                method: 'DELETE', credentials: 'same-origin'
+                            }).then((x) => x.json()).catch(() => ({ success: false, error: 'Server error.' }));
+                            if (r.success) {
+                                if (r.deleted_self) location.href = '/landing';
+                                else card.remove();
+                            }
+                            return r;
+                        }
+                    })));
+                card.append(head);
+                const drinks = u.drinks || [];
+                if (!drinks.length) card.append(el('div', { className: 'empty' }, '(No custom recipes)'));
+                else drinks.forEach((d) => card.append(recipeRow(d, card)));
+                list.append(card);
+            });
+            root.replaceChildren(list);
+        }
+
+        (async () => {
+            const r = await api('GET', '/api/dashboard');
+            if (r.status === 401 || r.error === 'not_logged_in') {
+                location.href = '/login?next=/dashboard';
+                return;
+            }
+            if (!r.success) { statusEl.textContent = r.error || 'Could not load dashboard.'; return; }
+            if (r.role === 'admin') renderAdmin(r); else renderUser(r);
+        })();
+    </script>
+</body>
+</html>

@@ -48,7 +48,8 @@
             btn.disabled = false;
 
             if (data.success) {
-                location.href = '/landing';
+                const next = new URLSearchParams(location.search).get('next') || '';
+                location.href = (next.startsWith('/') && !next.startsWith('//')) ? next : '/landing';
             } else {
                 setMessage(msg, data.error || 'Login failed.', false);
             }

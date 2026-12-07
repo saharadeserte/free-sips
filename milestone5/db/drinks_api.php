@@ -8,29 +8,165 @@ const PANTRY_MAX_ITEMS      = 50;
 const ALCOHOL_RE = '/\b(vodka|rum|gin|whiskey|whisky|bourbon|tequila|brandy|cognac|beer|wine|champagne|prosecco|liqueur|schnapps|vermouth|absinthe|mezcal|sake|scotch)\b/u';
 
 /** @return array<string,mixed>|null null = not a drink action */
+
 function processDrinkRequest(PDO $pdo, array $r): ?array
 {
     return match (strtolower((string)($r['action'] ?? ''))) {
-        'upsert_drink'        => upsertDrink($pdo, $r),
-        'list_drinks'         => listDrinks($pdo, $r),
-        'list_categories'     => listCategories($pdo),
-        'get_drink'           => getDrink($pdo, $r),
-        'random_drinks'       => randomDrinks($pdo, $r),
-        'suggest_drinks'      => suggestDrinks($pdo, $r),
-        'suggest_ingredients' => suggestIngredients($pdo, $r),
-        'pantry_list'         => pantryList($pdo, $r),
-        'pantry_add'          => pantryAdd($pdo, $r),
-        'pantry_update'       => pantryUpdate($pdo, $r),
-        'pantry_remove'       => pantryRemove($pdo, $r),
-        'match_recipes'       => matchRecipes($pdo, $r),
-        'user_drinks'         => userDrinks($pdo, $r),
-        'recipe_update'       => updateRecipe($pdo, $r),
-        'recipe_delete'       => deleteRecipe($pdo, $r),
-        'submit_recipe'       => submitRecipe($pdo, $r),
-        'submit_review'       => submitReview($pdo, $r),
-        'delete_review'       => deleteReview($pdo, $r),
-        default               => null,
+        'upsert_drink'                   => upsertDrink($pdo, $r),
+        'list_drinks'                    => listDrinks($pdo, $r),
+        'list_categories'                => listCategories($pdo),
+        'get_drink'                      => getDrink($pdo, $r),
+        'random_drinks'                  => randomDrinks($pdo, $r),
+        'suggest_drinks'                 => suggestDrinks($pdo, $r),
+        'suggest_ingredients'            => suggestIngredients($pdo, $r),
+        'pantry_list'                    => pantryList($pdo, $r),
+        'pantry_add'                     => pantryAdd($pdo, $r),
+        'pantry_update'                  => pantryUpdate($pdo, $r),
+        'pantry_remove'                  => pantryRemove($pdo, $r),
+        'match_recipes'                  => matchRecipes($pdo, $r),
+        'user_drinks'                    => userDrinks($pdo, $r),
+        'submit_recipe', 'recipe_submit' => submitRecipe($pdo, $r),
+        'update_recipe', 'recipe_update' => updateRecipe($pdo, $r),
+        'delete_recipe', 'recipe_delete' => deleteRecipe($pdo, $r),
+        'submit_review'                  => submitReview($pdo, $r),
+        'delete_review'                  => deleteReview($pdo, $r),
+        default                          => null,
     };
+}
+
+function submitRecipe(PDO $pdo, array $r): array
+{
+    $uid = userIdOf($r) ?? (callerFromToken($pdo, $r)['user_id'] ?? null);
+    if ($uid === null) return fail('not_logged_in');
+
+    $v = validateRecipeInput($r);
+    if (isset($v['error'])) return $v;
+
+    $dupe = $pdo->prepare("SELECT drink_id FROM drinks WHERE created_by = ? AND source = 'user' AND name = ? LIMIT 1");
+    $dupe->execute([$uid, $v['name']]);
+    if (($existing = $dupe->fetchColumn()) !== false) {
+        return ['success' => true, 'drink_id' => (int)$existing, 'status' => 'published', 'duplicate' => true];
+    }
+    $thumb = thumbOrNull($r['thumb_url'] ?? '');
+
+    $drinkId = inTransaction($pdo, function () use ($pdo, $uid, $r, $v, $thumb): int {
+        $ins = $pdo->prepare(
+            "INSERT INTO drinks (external_id, name, category, glass, instructions, thumb_url, source, status, created_by)
+             VALUES (NULL, ?, ?, ?, ?, ?, 'user', 'published', ?)"
+        );
+        $ins->execute([
+            $v['name'],
+            cleanText($r['category'] ?? '', 60) ?: null,
+            cleanText($r['glass'] ?? '', 60) ?: null,
+            $v['instructions'],
+            $thumb,
+            $uid,
+        ]);
+        $id = (int)$pdo->lastInsertId();
+        saveDrinkIngredients($pdo, $id, $v['ingredients']);
+        return $id;
+    });
+
+    return ['success' => true, 'drink_id' => $drinkId, 'status' => 'published'];
+}
+
+function userDrinks(PDO $pdo, array $r): array
+{
+    $username = cleanText($r['username'] ?? '', 50);
+
+    if ($username !== '') {
+        $uStmt = $pdo->prepare("SELECT user_id FROM users WHERE username = ? LIMIT 1");
+        $uStmt->execute([$username]);
+        $targetUid = $uStmt->fetchColumn();
+        if ($targetUid === false) {
+            return fail('user_not_found');
+        }
+
+        $stmt = $pdo->prepare(
+            "SELECT drink_id, name, category, thumb_url, status
+             FROM drinks
+             WHERE created_by = ? AND source = 'user' AND status = 'published'
+             ORDER BY name"
+        );
+        $stmt->execute([(int)$targetUid]);
+    } else {
+        $uid = userIdOf($r) ?? (callerFromToken($pdo, $r)['user_id'] ?? null);
+        if ($uid === null) return fail('not_logged_in');
+
+        $stmt = $pdo->prepare(
+            "SELECT drink_id, name, category, thumb_url, status
+             FROM drinks
+             WHERE created_by = ? AND source = 'user'
+             ORDER BY name"
+        );
+        $stmt->execute([$uid]);
+    }
+
+    $drinks = array_map(static fn (array $d): array => [
+        'drink_id'  => (int)$d['drink_id'],
+        'name'      => $d['name'],
+        'category'  => $d['category'],
+        'thumb_url' => $d['thumb_url'],
+        'status'    => $d['status'],
+    ], $stmt->fetchAll());
+
+    return ['success' => true, 'drinks' => $drinks];
+}
+
+function updateRecipe(PDO $pdo, array $r): array
+{
+    $uid = userIdOf($r) ?? (callerFromToken($pdo, $r)['user_id'] ?? null);
+    if ($uid === null) return fail('not_logged_in');
+
+    $drinkId = filter_var($r['drink_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+    if ($drinkId === false) return fail('invalid_drink_id');
+
+    $denied = drinkModifyError($pdo, $drinkId, $uid);
+    if ($denied !== null) return $denied;
+
+    $v = validateRecipeInput($r);
+    if (isset($v['error'])) return $v;
+
+    $thumb = thumbOrNull($r['thumb_url'] ?? '');
+
+    inTransaction($pdo, function () use ($pdo, $drinkId, $r, $v, $thumb): void {
+        $upd = $pdo->prepare(
+            "UPDATE drinks
+             SET name = ?, category = ?, glass = ?, instructions = ?, thumb_url = ?
+             WHERE drink_id = ? AND source = 'user'"
+        );
+        $upd->execute([
+            $v['name'],
+            cleanText($r['category'] ?? '', 60) ?: null,
+            cleanText($r['glass'] ?? '', 60) ?: null,
+            $v['instructions'],
+            $thumb,
+            $drinkId,
+        ]);
+        saveDrinkIngredients($pdo, $drinkId, $v['ingredients']);
+    });
+
+    return ['success' => true, 'drink_id' => $drinkId];
+}
+
+function deleteRecipe(PDO $pdo, array $r): array
+{
+    $uid = userIdOf($r) ?? (callerFromToken($pdo, $r)['user_id'] ?? null);
+    if ($uid === null) return fail('not_logged_in');
+
+    $drinkId = filter_var($r['drink_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+    if ($drinkId === false) return fail('invalid_drink_id');
+
+    $denied = drinkModifyError($pdo, $drinkId, $uid);
+    if ($denied !== null) return $denied;
+
+    inTransaction($pdo, function () use ($pdo, $drinkId): void {
+        $pdo->prepare('DELETE FROM reviews WHERE drink_id = ?')->execute([$drinkId]);
+        $pdo->prepare('DELETE FROM drink_ingredients WHERE drink_id = ?')->execute([$drinkId]);
+        $pdo->prepare('DELETE FROM drinks WHERE drink_id = ?')->execute([$drinkId]);
+    });
+
+    return ['success' => true, 'deleted_drink_id' => $drinkId];
 }
 
 // ---------- helpers ----------
@@ -302,13 +438,12 @@ function getDrink(PDO $pdo, array $r): array
     if ($id === false) return fail('invalid_drink_id');
 
     $stmt = $pdo->prepare(
-        "SELECT d.drink_id, d.name, d.category, d.glass, d.instructions, d.thumb_url, d.source, d.status,
-                u.username AS creator_username,
-                (SELECT ROUND(AVG(rt.rating), 1) FROM reviews rt WHERE rt.drink_id = d.drink_id) AS avg_rating,
-                (SELECT COUNT(*) FROM reviews rt WHERE rt.drink_id = d.drink_id)                AS review_count
-         FROM drinks d
-         LEFT JOIN users u ON u.user_id = d.created_by
-         WHERE d.drink_id = ? AND (d.status = 'published' OR d.created_by = ?)"
+        "SELECT d.drink_id, d.name, d.category, d.glass, d.instructions, d.thumb_url,
+                d.source, d.status, d.created_by, u.username AS creator_username
+        FROM drinks d
+        LEFT JOIN users u ON u.user_id = d.created_by
+        WHERE d.drink_id = ? AND (d.status = 'published' OR d.created_by = ?)
+        LIMIT 1"
     );
     $stmt->execute([$id, $uid]);
     $drink = $stmt->fetch();
@@ -535,140 +670,9 @@ function drinkModifyError(PDO $pdo, int $drinkId, int $callerId): ?array
 
     return null;
 }
-// ---------- custom recipes & reviews ----------
 
-function submitRecipe(PDO $pdo, array $r): array
-{
-    $caller = callerFromToken($pdo, $r);
-    if ($caller === null) return fail('not_logged_in');
-    $uid = $caller['user_id'];
 
-    $v = validateRecipeInput($r);
-    if (isset($v['error'])) return $v;
 
-    $dupe = $pdo->prepare("SELECT drink_id FROM drinks WHERE created_by = ? AND source = 'user' AND name = ? LIMIT 1");
-    $dupe->execute([$uid, $v['name']]);
-    if (($existing = $dupe->fetchColumn()) !== false) {
-        return ['success' => true, 'drink_id' => (int)$existing, 'status' => 'published', 'duplicate' => true];
-    }
-    $thumb = thumbOrNull($r['thumb_url'] ?? '');
-
-    $drinkId = inTransaction($pdo, function () use ($pdo, $uid, $r, $v, $thumb): int {
-        $ins = $pdo->prepare(
-            "INSERT INTO drinks (external_id, name, category, glass, instructions, thumb_url, source, status, created_by)
-             VALUES (NULL, ?, ?, ?, ?, ?, 'user', 'published', ?)"
-        );
-        $ins->execute([
-            $v['name'],
-            cleanText($r['category'] ?? '', 60) ?: null,
-            cleanText($r['glass'] ?? '', 60) ?: null,
-            $v['instructions'],
-            $thumb,
-            $uid,
-        ]);
-        $id = (int)$pdo->lastInsertId();
-        saveDrinkIngredients($pdo, $id, $v['ingredients']);
-        return $id;
-    });
-
-    return ['success' => true, 'drink_id' => $drinkId, 'status' => 'published'];
-}
-function userDrinks(PDO $pdo, array $r): array
-{
-    $username = cleanText($r['username'] ?? '', 50);
-
-    if ($username !== '') {
-        $stmt = $pdo->prepare(
-            "SELECT d.drink_id, d.name, d.category, d.thumb_url, d.status
-             FROM drinks d
-             JOIN users u ON u.user_id = d.created_by
-             WHERE u.username = ? AND d.source = 'user' AND d.status = 'published'
-             ORDER BY d.name"
-        );
-        $stmt->execute([$username]);
-    } else {
-        $caller = callerFromToken($pdo, $r);
-        if ($caller === null) return fail('not_logged_in');
-
-        $stmt = $pdo->prepare(
-            "SELECT drink_id, name, category, thumb_url, status
-             FROM drinks
-             WHERE created_by = ? AND source = 'user'
-             ORDER BY name"
-        );
-        $stmt->execute([$caller['user_id']]);
-    }
-
-    $drinks = array_map(static fn (array $d): array => [
-        'drink_id'  => (int)$d['drink_id'],
-        'name'      => $d['name'],
-        'category'  => $d['category'],
-        'thumb_url' => $d['thumb_url'],
-        'status'    => $d['status'],
-    ], $stmt->fetchAll());
-
-    return ['success' => true, 'drinks' => $drinks];
-}
-function updateRecipe(PDO $pdo, array $r): array
-{
-    $caller = callerFromToken($pdo, $r);
-    if ($caller === null) return fail('not_logged_in');
-
-    $drinkId = filter_var($r['drink_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-    if ($drinkId === false) return fail('invalid_drink_id');
-
-    $denied = drinkModifyError($pdo, $drinkId, $caller['user_id']);
-    if ($denied !== null) return $denied;
-
-    $v = validateRecipeInput($r);
-    if (isset($v['error'])) return $v;
-
-    $thumb = thumbOrNull($r['thumb_url'] ?? '');
-
-    inTransaction($pdo, function () use ($pdo, $drinkId, $r, $v, $thumb): void {
-        $upd = $pdo->prepare(
-            "UPDATE drinks
-             SET name = ?, category = ?, glass = ?, instructions = ?, thumb_url = ?
-             WHERE drink_id = ? AND source = 'user'"
-        );
-        $upd->execute([
-            $v['name'],
-            cleanText($r['category'] ?? '', 60) ?: null,
-            cleanText($r['glass'] ?? '', 60) ?: null,
-            $v['instructions'],
-            $thumb,
-            $drinkId,
-        ]);
-        saveDrinkIngredients($pdo, $drinkId, $v['ingredients']);
-    });
-
-    return ['success' => true, 'drink_id' => $drinkId];
-}
-
-function deleteRecipe(PDO $pdo, array $r): array
-{
-    $caller = callerFromToken($pdo, $r);
-    if ($caller === null) return fail('not_logged_in');
-
-    $drinkId = filter_var($r['drink_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-    if ($drinkId === false) return fail('invalid_drink_id');
-
-    $denied = drinkModifyError($pdo, $drinkId, $caller['user_id']);
-    if ($denied !== null) return $denied;
-
-    inTransaction($pdo, function () use ($pdo, $drinkId): void {
-        $pdo->prepare('DELETE FROM reviews WHERE drink_id = ?')->execute([$drinkId]);
-        $pdo->prepare('DELETE FROM drink_ingredients WHERE drink_id = ?')->execute([$drinkId]);
-        $pdo->prepare('DELETE FROM drinks WHERE drink_id = ?')->execute([$drinkId]);
-    });
-
-    return ['success' => true, 'deleted_drink_id' => $drinkId];
-}
-
-/**
- * Without username: the caller's own custom drinks (any status).
- * With username: that user's published custom drinks, for /profile/:username.
- */
 
 function submitReview(PDO $pdo, array $r): array
 {

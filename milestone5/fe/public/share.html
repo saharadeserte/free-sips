@@ -9,7 +9,7 @@
 <body>
     <header class="topbar"></header>
     <main>
-        <h1>Share a Drink Recipe</h1>
+        <h1 id="pageHeading">Share a Drink Recipe</h1>
         <p class="tagline">Non-alcoholic recipes only. Include an optional <code>https://</code> image URL to showcase your creation.</p>
 
         <section class="auth-card" style="max-width:580px;">
@@ -47,8 +47,12 @@
         const msg = document.getElementById('formMsg');
         const thumbInput = document.getElementById('rThumb');
         const preview = document.getElementById('thumbPreview');
+        const submitBtn = document.getElementById('submitBtn');
 
-        thumbInput.addEventListener('input', () => {
+        const editId = Number.parseInt(new URLSearchParams(window.location.search).get('edit'), 10);
+        const isEdit = Number.isInteger(editId) && editId > 0;
+
+        function updatePreview() {
             const safeUrl = window.safeHttpsUrl(thumbInput.value);
             if (safeUrl) {
                 preview.src = safeUrl;
@@ -57,7 +61,41 @@
                 preview.removeAttribute('src');
                 preview.hidden = true;
             }
-        });
+        }
+        thumbInput.addEventListener('input', updatePreview);
+
+        if (isEdit) {
+            document.title = 'Edit Drink | FreeSpirit Sips';
+            document.getElementById('pageHeading').textContent = 'Edit Drink Recipe';
+            submitBtn.textContent = 'Save Changes';
+
+            (async () => {
+                try {
+                    const res = await fetch(`/api/drinks/${editId}`, { credentials: 'same-origin' });
+                    const data = await res.json();
+                    if (!data.success || !data.drink) {
+                        msg.textContent = data.error || 'Could not load recipe to edit.';
+                        msg.className = 'form-message err';
+                        msg.hidden = false;
+                        return;
+                    }
+                    const d = data.drink;
+                    document.getElementById('rName').value = d.name || '';
+                    document.getElementById('rCat').value = d.category || '';
+                    document.getElementById('rGlass').value = d.glass || '';
+                    thumbInput.value = d.thumb_url || '';
+                    updatePreview();
+                    document.getElementById('rIngs').value = (d.ingredients || [])
+                        .map((i) => (i.measure ? `${i.measure} | ${i.name}` : i.name))
+                        .join('\n');
+                    document.getElementById('rSteps').value = d.instructions || '';
+                } catch {
+                    msg.textContent = 'Failed to load recipe details.';
+                    msg.className = 'form-message err';
+                    msg.hidden = false;
+                }
+            })();
+        }
 
         window.addEventListener('fs:auth', (e) => {
             const locked = !e.detail.user;
@@ -69,8 +107,17 @@
             e.preventDefault();
             msg.hidden = true;
 
+            const name = document.getElementById('rName').value.trim();
+            const instructions = document.getElementById('rSteps').value.trim();
             const thumb = thumbInput.value.trim();
             const safeThumb = thumb ? window.safeHttpsUrl(thumb) : '';
+
+            if (!name || !instructions) {
+                msg.textContent = 'Please fill in both the Drink Name and Instructions.';
+                msg.className = 'form-message err';
+                msg.hidden = false;
+                return;
+            }
             if (thumb && !safeThumb) {
                 msg.textContent = 'Image URL must be a valid https:// address.';
                 msg.className = 'form-message err';
@@ -86,33 +133,45 @@
                 .map((line) => {
                     const [a, b] = line.split('|').map((s) => s.trim());
                     return b === undefined ? { name: a, measure: '' } : { name: b, measure: a };
-                });
+                })
+                .filter((i) => i.name);
 
-            const btn = document.getElementById('submitBtn');
-            btn.disabled = true;
+            if (!ingredients.length) {
+                msg.textContent = 'Please add at least 1 ingredient.';
+                msg.className = 'form-message err';
+                msg.hidden = false;
+                return;
+            }
+
+            submitBtn.disabled = true;
 
             try {
-                const res = await fetch('/api/recipes', {
-                    method: 'POST',
+                const res = await fetch(isEdit ? `/api/recipes/${editId}` : '/api/recipes', {
+                    method: isEdit ? 'PUT' : 'POST',
                     credentials: 'same-origin',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        name: document.getElementById('rName').value.trim(),
+                        name,
                         category: document.getElementById('rCat').value.trim(),
                         glass: document.getElementById('rGlass').value.trim(),
                         thumb_url: safeThumb,
-                        instructions: document.getElementById('rSteps').value.trim(),
+                        instructions,
                         ingredients
                     })
                 });
                 const data = await res.json();
                 if (data.success) {
-                    msg.textContent = 'Recipe submitted! Redirecting to your drink page...';
+                    const targetId = isEdit ? editId : data.drink_id;
+                    msg.textContent = isEdit
+                        ? 'Changes saved! Redirecting...'
+                        : 'Recipe submitted! Redirecting to your drink page...';
                     msg.className = 'form-message ok';
                     msg.hidden = false;
-                    setTimeout(() => { window.location.href = window.safeDrinkHref(data.drink_id); }, 1200);
+                    setTimeout(() => { window.location.href = window.safeDrinkHref(targetId); }, 1000);
                 } else {
-                    msg.textContent = data.error || 'Could not submit recipe.';
+                    msg.textContent = data.error === 'forbidden'
+                        ? 'You can only edit your own recipes.'
+                        : (data.error || 'Could not save recipe.');
                     msg.className = 'form-message err';
                     msg.hidden = false;
                 }
@@ -121,7 +180,7 @@
                 msg.className = 'form-message err';
                 msg.hidden = false;
             } finally {
-                btn.disabled = false;
+                submitBtn.disabled = false;
             }
         });
     </script>
